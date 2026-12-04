@@ -1,14 +1,46 @@
 import logging
+import math
+from pathlib import PurePosixPath
+
 from coldfront_utils import units_to_bytes, update_allocation_attribute_value
+from django.conf import settings
 from django_q.tasks import async_task
+
 from coldfront.core.allocation.models import Allocation, AllocationAttribute, AllocationAttributeType, AttributeType
-from storage.utils import get_attribute_value, get_client_config
-from .models import StorageHandler
-from .constants import (QUOTA_ATTRIBUTE_NAME, QUOTA_UPDATE_STATE_ATTRIBUTE_NAME, QUOTA_UPDATE_TASK_ID_ATTRIBUTE_NAME, SHARE_CREATION_STATE_ATTRIBUTE_NAME, SHARE_CREATION_TASK_ID_ATTRIBUTE_NAME, 
-                        STORAGE_PLUGIN_STORAGE_UNITS, 
-                        GROUP_ATTRIBUTE_NAME, STORAGE_LOG_ONLY)
+
+from storage.constants import (
+    QUOTA_ATTRIBUTE_NAME,
+    QUOTA_UPDATE_TASK_ID_ATTRIBUTE_NAME,
+    SHARE_CREATION_STATE_ATTRIBUTE_NAME,
+    SHARE_CREATION_TASK_ID_ATTRIBUTE_NAME,
+    STORAGE_LOG_ONLY,
+    STORAGE_PLUGIN_STORAGE_UNITS,
+    STORAGE_RESOURCE_TYPE_NAME,
+    ProvisionStatus,
+)
+from storage.directory_structure.tasks import (
+    create_folders,
+    create_member_folder,
+    folder_task_options,
+    member_folder_task_options,
+)
+from storage.models import StorageHandler
+from storage.utils import (
+    build_task_result,
+    get_allocation_group,
+    get_attribute_value,
+    get_client_config,
+    set_quota_update_state,
+    set_share_creation_state,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def lowercase_share_names_required() -> bool:
+    """Whether a new share's name must be lowercase: the STORAGE_REQUIRE_LOWERCASE_SHARE_NAMES setting, on by
+    default. Only creating a share is checked; existing shares keep their case."""
+    return getattr(settings, "STORAGE_REQUIRE_LOWERCASE_SHARE_NAMES", True)
 
 
 def get_storage_usage_batch():
@@ -17,24 +49,31 @@ def get_storage_usage_batch():
     attribute names: usage_in_bytes, usage_report_date, vast_path, Storage Path
     """
     if STORAGE_LOG_ONLY:
-        logger.info("STORAGE_LOG_ONLY is set to True. Skipping actual retrieval of storage usage and just logging info.")
-    
+        logger.info(
+            "STORAGE_LOG_ONLY is set to True. Skipping actual retrieval of storage usage and just logging info."
+        )
+
     handlers = StorageHandler.objects.all()
+    queued, unconfigured = [], []
 
     for storage_type in handlers:
         get_usage_task = storage_type.get_usage_batch_task if storage_type else None
         if get_usage_task is None:
             logger.warning(f"No usage retrieval task configured for storage system type '{storage_type.resource.name}'")
+            unconfigured.append(storage_type.resource.name)
             continue
+        queued.append(storage_type.resource.name)
         logger.info(f"Getting usage for resource {storage_type.resource.name}")
-        
+
         if STORAGE_LOG_ONLY:
-            logger.info(f"--STORAGE_LOG_ONLY")
-            logger.info(f"Would call task '{get_usage_task}' for resource {storage_type.resource.name} with client id: {storage_type.usage_client_id}")
+            logger.info("--STORAGE_LOG_ONLY")
+            logger.info(
+                f"Would call task '{get_usage_task}' for resource {storage_type.resource.name} with client id: {storage_type.usage_client_id}"
+            )
             continue
-        async_task(get_usage_task, storage_type.resource.id,
-                   storage_type.usage_client_id)
-        
+        async_task(get_usage_task, storage_type.resource.id, storage_type.usage_client_id)
+    return _dispatch_result(queued, unconfigured)
+
 
 def get_storage_quotas_batch():
     """
@@ -42,24 +81,55 @@ def get_storage_quotas_batch():
     attribute names: quota_report_date, vast_path, Storage Path, Storage Quota (TB)
     """
     if STORAGE_LOG_ONLY:
-        logger.info("STORAGE_LOG_ONLY is set to True. Skipping actual retrieval of storage quotas and just logging info.")
-    
+        logger.info(
+            "STORAGE_LOG_ONLY is set to True. Skipping actual retrieval of storage quotas and just logging info."
+        )
+
     handlers = StorageHandler.objects.all()
+    queued, unconfigured = [], []
 
     for storage_type in handlers:
         get_quotas_task = storage_type.get_quotas_batch_task if storage_type else None
         if get_quotas_task is None:
             logger.warning(f"No quota task configured for storage system type '{storage_type.resource.name}'")
+            unconfigured.append(storage_type.resource.name)
             continue
+        queued.append(storage_type.resource.name)
         logger.info(f"Getting quotas for resource {storage_type.resource.name}")
-        
+
         if STORAGE_LOG_ONLY:
-            logger.info(f"--STORAGE_LOG_ONLY")
-            logger.info(f"Would call task '{get_quotas_task}' for resource {storage_type.resource.name} with client id: {storage_type.quota_client_id}")
+            logger.info("--STORAGE_LOG_ONLY")
+            logger.info(
+                f"Would call task '{get_quotas_task}' for resource {storage_type.resource.name} with client id: {storage_type.quota_client_id}"
+            )
             continue
-        async_task(get_quotas_task, storage_type.resource.id,
-                   storage_type.quota_client_id)
-        
+        async_task(get_quotas_task, storage_type.resource.id, storage_type.quota_client_id)
+    return _dispatch_result(queued, unconfigured)
+
+
+def _dispatch_result(queued: list, unconfigured: list) -> dict:
+    """The task report message for a batch task that queues one task per storage resource."""
+    verb = "would have queued (STORAGE_LOG_ONLY)" if STORAGE_LOG_ONLY else "queued"
+    message = f"{verb} {len(queued)}: {', '.join(queued) or 'none'}"
+    if unconfigured:
+        message += f"; no task configured for {', '.join(unconfigured)}"
+    return build_task_result(ProvisionStatus.SUCCESSFUL, message)
+
+
+def allocation_quota(allocation):
+    """The allocation's quota (QUOTA_ATTRIBUTE_NAME) as a number, or None if it has none: no attribute, or
+    a blank one. An allocation can reach activation without one, e.g. on a resource set not to ask for
+    a quota on the request form. Raises ValueError for one that isn't a finite number ("1 TB", "nan"):
+    a hand-made quota type may be Text. Converted here rather than with get_attribute(typed=True), which
+    returns the string when the conversion fails."""
+    quota = (allocation.get_attribute(QUOTA_ATTRIBUTE_NAME, expand=False, typed=False) or "").strip()
+    if not quota:
+        return None
+    number = float(quota)
+    if not math.isfinite(number):
+        raise ValueError(f"quota {quota!r} isn't a finite number")
+    return number
+
 
 def set_storage_quota(allocation_pk: int, allocation_change_id=None, allocation_attribute_change_id=None):
     """
@@ -67,81 +137,193 @@ def set_storage_quota(allocation_pk: int, allocation_change_id=None, allocation_
     """
     if STORAGE_LOG_ONLY:
         logger.info("STORAGE_LOG_ONLY is set to True. Skipping actual update of storage quota and just logging info.")
-    
+
     allocation = Allocation.objects.get(id=allocation_pk)
-    update_allocation_attribute_value(allocation, QUOTA_UPDATE_STATE_ATTRIBUTE_NAME, 'pending')
+    share_state = allocation.get_attribute(SHARE_CREATION_STATE_ATTRIBUTE_NAME, expand=False, typed=False)
+    if share_state == ProvisionStatus.FAILED:
+        # No share to update. Recorded, not skipped: ticketing is waiting on the approved change request's
+        # outcome and files this as a child of its ticket. Share creation uses the quota as it is when it
+        # runs. No recorded state at all is updated as before: older allocations have shares.
+        logger.warning(
+            f"Allocation {allocation_pk}'s share creation failed, so there's no share to update the quota of."
+        )
+        set_quota_update_state(allocation, ProvisionStatus.FAILED, "no share", sender=set_storage_quota)
+        return
+    set_quota_update_state(allocation, ProvisionStatus.STARTED, sender=set_storage_quota)
     storage_handler = get_storage_handler(allocation)
     if storage_handler and storage_handler.set_quota_task and storage_handler.quota_client_id:
         client_config = get_client_config(storage_handler.quota_client_id)
-        new_quota = allocation.allocationattribute_set.filter(allocation_attribute_type__name=QUOTA_ATTRIBUTE_NAME).first().value # todo: make sure this contains the new value. 
-        new_quota_bytes = units_to_bytes(float(new_quota), units=STORAGE_PLUGIN_STORAGE_UNITS)
-        native_path = allocation.allocationattribute_set.filter(allocation_attribute_type__name=client_config['native_path_attribute_name']).first().value
+        try:
+            new_quota = allocation_quota(allocation)  # todo: make sure this contains the new value.
+        except ValueError as error:
+            # recorded, not raised: this runs inside the admin's request; the exception goes with the signal
+            logger.error(f"Allocation {allocation_pk} has an invalid {QUOTA_ATTRIBUTE_NAME}: {error}")
+            set_quota_update_state(
+                allocation, ProvisionStatus.FAILED, "invalid quota", sender=set_storage_quota, exception=error
+            )
+            return
+        if new_quota is None:
+            # recorded, not raised: this runs inside the admin's request. Nothing re-runs it once the quota is
+            # set (see the README's "The quota on the request form")
+            logger.warning(f"Allocation {allocation_pk} has no {QUOTA_ATTRIBUTE_NAME}. Cannot update storage quota.")
+            set_quota_update_state(allocation, ProvisionStatus.FAILED, "no quota", sender=set_storage_quota)
+            return
+        new_quota_bytes = units_to_bytes(new_quota, units=STORAGE_PLUGIN_STORAGE_UNITS)
+        native_path = (
+            allocation.get_attribute(client_config["native_path_attribute_name"], expand=False, typed=False) or ""
+        ).strip()
         if native_path and new_quota_bytes:
             if STORAGE_LOG_ONLY:
-                update_allocation_attribute_value(allocation, QUOTA_UPDATE_STATE_ATTRIBUTE_NAME, 'success')
-                logger.info(f"--STORAGE_LOG_ONLY")
-                logger.info(f"Would call task '{storage_handler.set_quota_task}' for allocation {allocation_pk} with native path: {native_path} and new quota (bytes): {new_quota_bytes}")
+                set_quota_update_state(allocation, ProvisionStatus.SUCCESSFUL, sender=set_storage_quota)
+                logger.info("--STORAGE_LOG_ONLY")
+                logger.info(
+                    f"Would call task '{storage_handler.set_quota_task}' for allocation {allocation_pk} with native path: {native_path} and new quota (bytes): {new_quota_bytes}"
+                )
                 return
-            task_id = async_task(storage_handler.set_quota_task, native_path, new_quota_bytes, storage_handler.quota_client_id, allocation_pk)
+            task_id = async_task(
+                storage_handler.set_quota_task,
+                native_path,
+                new_quota_bytes,
+                storage_handler.quota_client_id,
+                allocation_pk,
+            )
             update_allocation_attribute_value(allocation, QUOTA_UPDATE_TASK_ID_ATTRIBUTE_NAME, task_id)
             logger.debug(f"Started async task {task_id} to update storage quota for allocation {allocation_pk}.")
         else:
+            # recorded, not raised: this runs inside the admin's request (a quota edit); the exception goes
+            # with the failure signal
             logger.error(f"Missing required information to update quota for allocation {allocation_pk}.")
-            update_allocation_attribute_value(allocation, QUOTA_UPDATE_STATE_ATTRIBUTE_NAME, 'failed: missing information')
-            raise ValueError(f"Missing required information to update quota for allocation {allocation_pk}.")
+            error = ValueError(f"Missing required information to update quota for allocation {allocation_pk}.")
+            set_quota_update_state(
+                allocation, ProvisionStatus.FAILED, "missing information", sender=set_storage_quota, exception=error
+            )
     else:
-        logger.warning(f"No quota update task or client configured for resource {storage_handler.resource.name} associated with allocation {allocation_pk}. Cannot update storage quota.")
-        update_allocation_attribute_value(allocation, QUOTA_UPDATE_STATE_ATTRIBUTE_NAME, 'failed: no quota update task or client configured')
-
+        # storage_handler may be None here, so the message can't name its resource
+        logger.warning(
+            f"No quota update task or client configured for the storage resource of allocation {allocation_pk}. Cannot update storage quota."
+        )
+        set_quota_update_state(
+            allocation, ProvisionStatus.FAILED, "no quota update task or client configured", sender=set_storage_quota
+        )
 
 
 def create_share(allocation_pk: int):
     if STORAGE_LOG_ONLY:
         logger.info("STORAGE_LOG_ONLY is set to True. Skipping actual creation of storage share and just logging info.")
     allocation = Allocation.objects.get(id=allocation_pk)
-    update_allocation_attribute_value(allocation, SHARE_CREATION_STATE_ATTRIBUTE_NAME, 'pending')
+    set_share_creation_state(allocation, ProvisionStatus.STARTED, sender=create_share)
     storage_handler = get_storage_handler(allocation)
 
     if storage_handler and storage_handler.create_share_task and storage_handler.create_client_id:
         client_config = get_client_config(storage_handler.create_client_id)
-        native_path = allocation.allocationattribute_set.filter(allocation_attribute_type__name=client_config['native_path_attribute_name']).first().value
-        quota_bytes = units_to_bytes(float(allocation.allocationattribute_set.filter(allocation_attribute_type__name=QUOTA_ATTRIBUTE_NAME).first().value), units=STORAGE_PLUGIN_STORAGE_UNITS)
+        native_path = (
+            allocation.get_attribute(client_config["native_path_attribute_name"], expand=False, typed=False) or ""
+        ).strip()
+        try:
+            quota = allocation_quota(allocation)
+        except ValueError as error:
+            # recorded, not raised: this runs inside the admin's activate request; the exception goes with
+            # the signal
+            logger.error(f"Allocation {allocation_pk} has an invalid {QUOTA_ATTRIBUTE_NAME}: {error}")
+            set_share_creation_state(
+                allocation, ProvisionStatus.FAILED, "invalid quota", sender=create_share, exception=error
+            )
+            return
+        if quota is None:
+            # recorded, not raised: this runs inside the admin's activate request (activate_storage_allocation)
+            logger.warning(f"Allocation {allocation_pk} has no {QUOTA_ATTRIBUTE_NAME}. Cannot create share.")
+            set_share_creation_state(allocation, ProvisionStatus.FAILED, "no quota", sender=create_share)
+            return
+        quota_bytes = units_to_bytes(quota, units=STORAGE_PLUGIN_STORAGE_UNITS)
         owner = allocation.project.pi.username
-        group = None
-        aa = allocation.allocationattribute_set.filter(allocation_attribute_type__name=GROUP_ATTRIBUTE_NAME) # make sure the group attribute type exists
-        if aa.exists():
-            group = aa.first().value
-        else:            
-            pa = allocation.project.projectattribute_set.filter(proj_attr_type__name=GROUP_ATTRIBUTE_NAME)
-            if pa.exists():
-                group = pa.first().value
+        group = get_allocation_group(allocation)
         if group and owner and native_path and quota_bytes:
-            if STORAGE_LOG_ONLY:
-                update_allocation_attribute_value(allocation, SHARE_CREATION_STATE_ATTRIBUTE_NAME, 'success')
-                logger.info(f"--STORAGE_LOG_ONLY")
-                logger.info(f"Would call task '{storage_handler.create_share_task}' for allocation {allocation_pk} with native path: {native_path}, quota (bytes): {quota_bytes}, owner: {owner}, and group: {group}")
+            share_name = PurePosixPath(native_path).name
+            if lowercase_share_names_required() and share_name != share_name.lower():
+                # recorded, not raised: this runs inside the admin's activate request. Checked before
+                # STORAGE_LOG_ONLY, so a test deployment refuses what production would
+                error = ValueError(
+                    f"Allocation {allocation_pk}'s new share {native_path} isn't lowercase. Make its path lowercase, "
+                    "or set STORAGE_REQUIRE_LOWERCASE_SHARE_NAMES = False to allow mixed case."
+                )
+                logger.error(str(error))
+                set_share_creation_state(
+                    allocation,
+                    ProvisionStatus.FAILED,
+                    "share name isn't lowercase",
+                    sender=create_share,
+                    exception=error,
+                )
                 return
-            task_id = async_task(storage_handler.create_share_task, native_path, quota_bytes, owner, group, storage_handler.quota_client_id, allocation_pk)
+            if STORAGE_LOG_ONLY:
+                set_share_creation_state(allocation, ProvisionStatus.SUCCESSFUL, sender=create_share)
+                logger.info("--STORAGE_LOG_ONLY")
+                logger.info(
+                    f"Would call task '{storage_handler.create_share_task}' for allocation {allocation_pk} with native path: {native_path}, quota (bytes): {quota_bytes}, owner: {owner}, and group: {group}"
+                )
+                return
+            task_id = async_task(
+                storage_handler.create_share_task,
+                native_path,
+                quota_bytes,
+                owner,
+                group,
+                storage_handler.create_client_id,
+                allocation_pk,
+            )
             update_allocation_attribute_value(allocation, SHARE_CREATION_TASK_ID_ATTRIBUTE_NAME, task_id)
             logger.debug(f"Started async task {task_id} to create share for allocation {allocation_pk}.")
         else:
-            update_allocation_attribute_value(allocation, SHARE_CREATION_STATE_ATTRIBUTE_NAME, 'failed: missing information')
+            # recorded, not raised: this runs inside the admin's activate request; the exception goes with the
+            # failure signal
             logger.error(f"Missing required information to create share for allocation {allocation_pk}.")
-            raise ValueError(f"Missing required information to create share for allocation {allocation_pk}.")
+            error = ValueError(f"Missing required information to create share for allocation {allocation_pk}.")
+            set_share_creation_state(
+                allocation, ProvisionStatus.FAILED, "missing information", sender=create_share, exception=error
+            )
     else:
-        update_allocation_attribute_value(allocation, SHARE_CREATION_STATE_ATTRIBUTE_NAME, 'failed: no share creation task or client configured')
-        logger.warning(f"No share creation task or client configured for resource {storage_handler.resource.name} associated with allocation {allocation_pk}. Cannot create share.")
+        set_share_creation_state(
+            allocation, ProvisionStatus.FAILED, "no share creation task or client configured", sender=create_share
+        )
+        logger.warning(
+            f"No share creation task or client configured for the storage resource of allocation {allocation_pk}. Cannot create share."
+        )
+
+
+def create_directory(allocation_pk: int, structure_type: str):
+    """Queue the full folder tree for an allocation: for putting it right, such as after an outage."""
+    # named like its retries, so the first run is found with them on the task report
+    task_id = async_task(
+        create_folders, allocation_pk, structure_type, q_options=folder_task_options(allocation_pk, structure_type)
+    )
+    logger.debug(f"Started async task {task_id} to create directory for allocation {allocation_pk}.")
+
+
+def create_member_directory(allocation_pk: int, structure_type: str, username: str):
+    """Queue one member's folder in an allocation's directory, for a member just activated on it."""
+    task_id = async_task(
+        create_member_folder,
+        allocation_pk,
+        structure_type,
+        username,
+        q_options=member_folder_task_options(allocation_pk, structure_type, username),
+    )
+    logger.debug(f"Started async task {task_id} to create {username}'s folder for allocation {allocation_pk}.")
 
 
 def get_storage_handler(allocation):
-    resources =  allocation.resources.filter(resource_type__name="Storage")
+    resources = allocation.resources.filter(resource_type__name=STORAGE_RESOURCE_TYPE_NAME)
     if resources.count() != 1:
-        logger.warning(f"Allocation {allocation.pk} is associated with {resources.count()} storage resources. Expected exactly 1. Cannot determine which resource to use to get storage handler.")
+        logger.warning(
+            f"Allocation {allocation.pk} is associated with {resources.count()} storage resources. Expected exactly 1. Cannot determine which resource to use to get storage handler."
+        )
         return None
-    
+
     storage_handler = StorageHandler.objects.filter(resource=resources.first()).first()
     if not storage_handler:
-        logger.warning(f"No StorageHandler configured for resource(s) associated with allocation {allocation.pk}. Cannot get storage handler.")
+        logger.warning(
+            f"No StorageHandler configured for resource(s) associated with allocation {allocation.pk}. Cannot get storage handler."
+        )
         return None
     return storage_handler
 
@@ -149,30 +331,37 @@ def get_storage_handler(allocation):
 def add_attributes_to_new_storage_allocation(allocation_pk: int):
     allocation = Allocation.objects.get(id=allocation_pk)
     storage_handler = get_storage_handler(allocation)
-    client_ids = set([storage_handler.usage_client_id, storage_handler.quota_client_id, storage_handler.create_client_id])
+    client_ids = set(
+        [storage_handler.usage_client_id, storage_handler.quota_client_id, storage_handler.create_client_id]
+    )
     for client_id in client_ids:
         client_config = get_client_config(client_id)
         try:
-            attribute_type = AllocationAttributeType.objects.get(name=client_config['native_path_attribute_name'])
+            attribute_type = AllocationAttributeType.objects.get(name=client_config["native_path_attribute_name"])
         except AllocationAttributeType.DoesNotExist:
-            logger.warning(f"AllocationAttributeType '{client_config['native_path_attribute_name']}' does not exist. Creating a new one.")
+            logger.warning(
+                f"AllocationAttributeType '{client_config['native_path_attribute_name']}' does not exist. Creating a new one."
+            )
             attribute_type = AllocationAttributeType.objects.create(
-                name=client_config['native_path_attribute_name'],
+                name=client_config["native_path_attribute_name"],
                 attribute_type=AttributeType.objects.get(name="Text"),
                 is_required=True,
                 is_unique=True,
                 is_changeable=False,
-                is_private=True) # create the attribute type if it does not exist
-        
-        attribute_template = client_config.get('native_path_attribute_template', None)
-        if not AllocationAttribute.objects.filter(allocation=allocation, allocation_attribute_type=attribute_type).exists():
+                is_private=True,
+            )  # create the attribute type if it does not exist
+
+        attribute_template = client_config.get("native_path_attribute_template", None)
+        if not AllocationAttribute.objects.filter(
+            allocation=allocation, allocation_attribute_type=attribute_type
+        ).exists():
             if attribute_template:
                 AllocationAttribute.objects.create(
-                allocation_attribute_type=attribute_type,
-                value=get_attribute_value(allocation.id, attribute_template),
-                allocation=allocation)
+                    allocation_attribute_type=attribute_type,
+                    value=get_attribute_value(allocation.id, attribute_template),
+                    allocation=allocation,
+                )
             else:
                 AllocationAttribute.objects.create(
-                    allocation_attribute_type=attribute_type,
-                    value="",
-                    allocation=allocation)
+                    allocation_attribute_type=attribute_type, value="", allocation=allocation
+                )

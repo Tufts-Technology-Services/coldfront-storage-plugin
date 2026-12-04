@@ -1,9 +1,7 @@
-from .views import AllocationCreateView, StorageAllocationRequestDetailsView, AllocationAttributeEditView
-from .storage_audit_views import StorageAuditListView
+from .export_views import StorageAllocationExportView
+from .views import AllocationAttributeEditView
 
 __all__ = [
-    "AllocationCreateView",
-    "StorageAllocationRequestDetailsView",
     "AllocationAttributeEditView",
-    "StorageAuditListView",
+    "StorageAllocationExportView",
 ]

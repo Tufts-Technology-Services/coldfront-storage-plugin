@@ -1,23 +1,32 @@
 import logging
-import shutil
 from pathlib import Path
 
-from coldfront.core.allocation.models import Allocation
-from coldfront_utils import update_allocation_attribute_value
+from coldfront_utils.tasks import RetryLater, reschedulable
 
-from storage.constants import SHARE_CREATION_STATE_ATTRIBUTE_NAME
-from .vast import create_share, native_path_to_cluster_path
-from storage.shell_utils import (check_group_exists, check_user_exists, 
-                                 validate_dirname, validate_groupname, 
-                                 validate_username, create_subfolder)
+from storage.directory_structure.tasks import create_project_folders
+from storage.directory_structure.utils import ClusterDirectoryNotVisibleError
+from storage.utils import ActiveDirectoryNotReadyError, lookup_ad_entries, records_share_creation_state
+from storage.vast.errors import VastViewNotFoundError
+
+from .vast import check_folder, native_path_to_cluster_path, provision_share
 
 logger = logging.getLogger(__name__)
 
-def create_project_share(native_path: str, quota_bytes: int, owner: str, group: str, 
-                         client_config_id: str, allocation_pk: int):
+
+@records_share_creation_state
+@reschedulable(retry_on=(ActiveDirectoryNotReadyError, VastViewNotFoundError), retries=5, wait=5)
+def create_project_share(
+    native_path: str,
+    quota_bytes: int,
+    owner: str,
+    group: str,
+    client_config_id: str,
+    allocation_pk: int,
+    share_provisioned=False,
+):
     """
-    Create a share for the project in VAST and set the appropriate quota. Also creates 
-    the project owner folder and shared folder within the project directory on the cluster 
+    Create a share for the project in VAST and set the appropriate quota. Also creates
+    the project owner folder and shared folder within the project directory on the cluster
     with appropriate permissions.
     Args:
         native_path (str): The native path for the share on VAST, e.g. /projects/<project_name>
@@ -26,55 +35,33 @@ def create_project_share(native_path: str, quota_bytes: int, owner: str, group: 
         group (str): The group of the project, used for cluster folder group
         client_config_id (str): The client config id to use for connecting to VAST
         allocation_pk (int): The allocation primary key, used for logging and tracking purposes
+        share_provisioned (bool, optional): Whether an earlier run already finished on VAST, so this one
+            only creates the folders. Set by the retry that waits for the cluster directory. Defaults to False.
+
+    Runs again every 5 minutes, up to 5 times, while AD, the VAST view or the cluster directory isn't
+    ready (@reschedulable); a call can pass retries= and wait= to change that.
     """
-    create_share(native_path=native_path.lower(), quota_bytes=quota_bytes, 
-                 owner=owner, group=group, client_config_id=client_config_id, 
-                 allocation_pk=allocation_pk)
+    # before any VAST calls, so waiting for AD doesn't repeat them on every retry
+    lookup_ad_entries(owner, group)
+    # skipped once VAST is done, so waiting for the cluster directory doesn't repeat them either
+    if not share_provisioned:
+        provision_share(
+            native_path=native_path,
+            quota_bytes=quota_bytes,
+            client_config_id=client_config_id,
+        )
+        check_folder(native_path, client_config_id=client_config_id)
     try:
-        # reset state to pending
-        allocation = Allocation.objects.get(id=allocation_pk)
-        update_allocation_attribute_value(allocation, SHARE_CREATION_STATE_ATTRIBUTE_NAME, 'pending')
-        owner = owner.strip().lower()
-        group = group.strip()
-        logger.info("checking user and group...")
-        check_user_exists(owner)
-        check_group_exists(group)
-
-        cluster_path = native_path_to_cluster_path(native_path, client_config_id=client_config_id)
-        create_project_owner_folder(cluster_path=Path(cluster_path), owner=owner, group=group)
-        update_allocation_attribute_value(allocation, SHARE_CREATION_STATE_ATTRIBUTE_NAME, 'success')
-    except Exception as e:
-        logger.error(f"Error creating project share for path {native_path} in VAST: {e}")
-        update_allocation_attribute_value(allocation, SHARE_CREATION_STATE_ATTRIBUTE_NAME, 'failed')
-        raise e 
+        create_project_share_file_structure(
+            native_path=native_path, owner=owner, group=group, client_config_id=client_config_id
+        )
+    except ClusterDirectoryNotVisibleError as e:
+        # the last step: VAST is done by now, so the retry only has to create the folders
+        raise RetryLater(str(e), share_provisioned=True) from e
 
 
-def create_project_owner_folder(cluster_path: Path, owner: str, group: str):
-    validate_dirname(cluster_path.name)
-    validate_dirname(owner)
-    validate_username(owner)
-    validate_groupname(group)
-    # owner is the username
+def create_project_share_file_structure(native_path: str, owner: str, group: str, client_config_id: str):
+    """Create the project's folders on the cluster. The caller has checked owner and group in AD."""
+    cluster_path = Path(native_path_to_cluster_path(native_path, client_config_id=client_config_id))
 
-    if cluster_path.exists():
-        if cluster_path.owner() != owner or cluster_path.group() != group:
-            shutil.chown(cluster_path, owner, group)
-        if oct(cluster_path.stat().st_mode & 0o7777) != oct(0o2770):
-            cluster_path.chmod(0o2770)
-        create_projects_subfolder(cluster_path, owner)
-        create_subfolder(cluster_path, 'shared', owner, group)
-    else:
-        raise ValueError(f"Cluster path {cluster_path} does not exist. Cannot create project owner folder.")
-
-
-def create_projects_subfolder(cluster_path: Path, labuser: str):
-    validate_dirname(cluster_path.name)
-    validate_dirname(labuser)
-    validate_username(labuser)
-
-    if not check_user_exists(labuser):
-        raise ValueError(f'User {labuser} is not on the system')
-    # path is <pathbase>/<project>/<labuser>
-    # labuser is the username
-    group = cluster_path.group()
-    create_subfolder(cluster_path, labuser, labuser, group)
+    create_project_folders(cluster_path, owner=owner, group=group, members=[])

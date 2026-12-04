@@ -5,13 +5,13 @@ build-backend = "hatchling.build"
 [project]
 name = "coldfront-storage-plugin"
 version = "0.1.0"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 authors = [
     { name = "Chris Barnett" }
 ]
 description = "Coldfront Storage Plugin"
 readme = "README.md"
-license = "MIT"
+license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 keywords = ["high-performance-computing", "resource-allocation"]
 classifiers = [
@@ -22,8 +22,12 @@ classifiers = [
     'Topic :: Internet :: WWW/HTTP :: WSGI :: Application',
 ]
 dependencies = [
-    "coldfront",
-    "coldfront_utils@git+https://github.com/Tufts-Technology-Services/coldfront-utils.git",
+    # 1.1.8 is the first release with AllocationAttributeEditView, which storage.views subclasses
+    "coldfront>=1.1.8",
+    # [ad]: folder creation looks up groups with coldfront_utils' ADSearch, which needs python-ldap
+    "coldfront_utils[ad]@git+https://github.com/Tufts-Technology-Services/coldfront-utils.git",
+    # storage.tasks imports the pyinfra folder creation code, so the plugin can't load without it
+    "pyinfra>=3.10.0",
 ]
 
 [project.urls]
@@ -35,19 +39,21 @@ starfish = [
 ]
 
 vast = [
-    "vast_api_client@https://github.com/Tufts-Technology-Services/vast-api-client.git",
+    "vast_api_client@git+https://github.com/Tufts-Technology-Services/vast-api-client.git",
 ]
 
 truenas = [
-    "truenas_utils@https://github.com/Tufts-Technology-Services/truenas-utils.git",
+    "truenas_utils@git+https://github.com/Tufts-Technology-Services/truenas-utils.git",
 ]
 
 [dependency-groups]
 dev = [
-    "pytest-django>=4.11.1",
+    "pre-commit",
+    "ruff",
+    "pytest",
+    "pytest-django",
+    "pytest-cov>=7.1.0",
     "pytest-xdist>=3.8.0",
-    "reuse>=5.0.2",
-    "ruff>=0.11.4",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -62,13 +68,24 @@ url = "https://test.pypi.org/simple/"
 publish-url = "https://test.pypi.org/legacy/"
 explicit = true
 
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "storage.tests.settings"
+testpaths = ["storage/tests"]
+python_files = ["test_*.py"]
+addopts = "--strict-markers"
+
 [tool.ruff]
 line-length = 120
 indent-width = 4
-target-version = "py310"
+target-version = "py311"  # the oldest Python in requires-python
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F", "I", "S308"]
+select = ["E4", "E7", "E9", "F", "I", "S308", "S113"]
+
+[tool.ruff.lint.isort]
+# coldfront's imports get a section of their own, between third-party and this package's
+sections = { "coldfront-main" = ["coldfront"] }
+section-order = ["future", "standard-library", "third-party", "coldfront-main", "first-party", "local-folder"]
 
 [tool.ruff.format]
 indent-style = "space"

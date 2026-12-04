@@ -1,14 +1,29 @@
 import datetime
 import logging
 from pathlib import Path
+
+import requests
+from coldfront_utils import bytes_to_units, ttl_cache, update_allocation_attribute_value, validate_posix_path
+from coldfront_utils.tasks import reschedulable
+
 from coldfront.core.resource.models import Resource
-from coldfront.core.allocation.models import Allocation
-from coldfront_utils import ttl_cache, bytes_to_units, update_allocation_attribute_value, validate_posix_path
-from coldfront_utils.util.ad_search import ADSearch
-from storage.utils import get_client_config
-from storage.constants import (QUOTA_ATTRIBUTE_NAME, QUOTA_IN_BYTES_ATTRIBUTE_NAME, 
-                               QUOTA_REPORT_DATE_ATTRIBUTE_NAME, QUOTA_UPDATE_STATE_ATTRIBUTE_NAME, SHARE_CREATION_STATE_ATTRIBUTE_NAME, 
-                               STORAGE_PLUGIN_STORAGE_UNITS)
+
+from storage.constants import (
+    QUOTA_ATTRIBUTE_NAME,
+    QUOTA_IN_BYTES_ATTRIBUTE_NAME,
+    QUOTA_REPORT_DATE_ATTRIBUTE_NAME,
+    STORAGE_PLUGIN_STORAGE_UNITS,
+)
+from storage.utils import (
+    ActiveDirectoryNotReadyError,
+    BatchTally,
+    get_client_config,
+    lookup_ad_entries,
+    records_quota_update_state,
+    records_share_creation_state,
+    require_path_attribute_type,
+)
+from storage.vast.errors import VastQuotaNotFoundError, VastViewNotFoundError
 
 logger = logging.getLogger(__name__)
 
@@ -17,200 +32,261 @@ def get_quotas_batch(resource_id, client_config_id):
     # get allocation info from vast api and update allocation attributes in coldfront
     resource = Resource.objects.get(id=resource_id)
     client_config = get_client_config(client_config_id)
+    require_path_attribute_type(client_config["native_path_attribute_name"])
     allocations = resource.allocation_set.distinct()
+    # one VAST call for the whole run, so VAST being down fails it once with VAST's own error,
+    # rather than every allocation waiting out the client's timeout and retries in turn
+    all_quotas = get_all_quotas(client_config_id)
+    tally = BatchTally()
     for allocation in allocations:
-        native_path_attr = allocation.allocationattribute_set.filter(allocation_attribute_type__name=client_config['native_path_attribute_name']).first()
+        native_path_attr = allocation.allocationattribute_set.filter(
+            allocation_attribute_type__name=client_config["native_path_attribute_name"]
+        ).first()
         if native_path_attr:
-            vast_path = native_path_attr.value.strip() # remove any leading or trailing whitespace
-            validate_posix_path(vast_path)
+            vast_path = native_path_attr.value.strip()  # remove any leading or trailing whitespace
             logger.info(f"Getting quota for allocation {allocation.pk} with path {vast_path}")
             try:
-                q = get_quota(vast_path, client_config_id)
-                if 'soft_limit' in q and q['soft_limit'] is not None:
-                    current_quota = q['soft_limit']
-                elif 'hard_limit' in q and q['hard_limit'] is not None:
-                    current_quota = q['hard_limit']
+                # validates the path, inside the try so that one bad path fails only its own allocation
+                q = find_quota(all_quotas, vast_path)
+                if "soft_limit" in q and q["soft_limit"] is not None:
+                    current_quota = q["soft_limit"]
+                elif "hard_limit" in q and q["hard_limit"] is not None:
+                    current_quota = q["hard_limit"]
                 else:
                     current_quota = 0
-                report_date = datetime.datetime.now() # VAST API does not provide a timestamp for when the quota information was last updated, so we will use the current time as the report date
-                update_allocation_attribute_value(allocation, 
-                                                  QUOTA_IN_BYTES_ATTRIBUTE_NAME, 
-                                                  current_quota)
-                update_allocation_attribute_value(allocation, 
-                                                  QUOTA_ATTRIBUTE_NAME, 
-                                                  round(bytes_to_units(current_quota, STORAGE_PLUGIN_STORAGE_UNITS), 2))
-                update_allocation_attribute_value(allocation, 
-                                                  QUOTA_REPORT_DATE_ATTRIBUTE_NAME, 
-                                                  report_date.isoformat())
+                report_date = datetime.datetime.now()  # VAST API does not provide a timestamp for when the quota information was last updated, so we will use the current time as the report date
+                update_allocation_attribute_value(allocation, QUOTA_IN_BYTES_ATTRIBUTE_NAME, current_quota)
+                update_allocation_attribute_value(
+                    allocation,
+                    QUOTA_ATTRIBUTE_NAME,
+                    round(bytes_to_units(current_quota, STORAGE_PLUGIN_STORAGE_UNITS), 2),
+                )
+                update_allocation_attribute_value(allocation, QUOTA_REPORT_DATE_ATTRIBUTE_NAME, report_date.isoformat())
+                tally.updated += 1
 
+            except VastQuotaNotFoundError as e:
+                # VAST answered and has no quota there: a wrong path or a share not made yet, not a fault
+                logger.warning(f"No VAST quota for allocation {allocation} with path {vast_path}: {e}")
+                tally.unmatched += 1
             except Exception as e:
                 logger.error(f"Error getting quota info for allocation {allocation} with path {vast_path}: {e}")
+                tally.failed += 1
         else:
-            logger.warning(f"Allocation {allocation} does not have a vast_path attribute and will be skipped in quota retrieval task")
+            logger.warning(
+                f"Allocation {allocation} does not have a vast_path attribute and will be skipped in quota retrieval task"
+            )
+            tally.skipped += 1
+    return tally.task_result()
 
 
 def get_quota(native_path: str, client_config_id: str) -> dict:
-    all_quotas = get_all_quotas(client_config_id)  # This function is decorated with @ttl_cache, so it will return cached data if available
-    vast_path = native_path.strip() # remove any leading or trailing whitespace
+    # get_all_quotas is decorated with @ttl_cache, so it will return cached data if available
+    return find_quota(get_all_quotas(client_config_id), native_path)
+
+
+def find_quota(all_quotas: list, native_path: str) -> dict:
+    """Find the quota for `native_path` in a list from get_all_quotas, without calling VAST."""
+    vast_path = native_path.strip()  # remove any leading or trailing whitespace
     validate_posix_path(vast_path)
     logger.info(f"Looking for quota with id {vast_path} in VAST quotas data")
-    res = [q for q in all_quotas if q['path'] == vast_path]
-    if len(res) > 0:      
+    res = [q for q in all_quotas if q["path"] == vast_path]
+    if len(res) > 0:
         return res[0]
     else:
-        raise ValueError(f"No matching quota found in cached VAST quotas for path {vast_path}")
+        raise VastQuotaNotFoundError(f"No matching quota found in cached VAST quotas for path {vast_path}")
 
 
-@ttl_cache(timeout=60*60)
+@ttl_cache(timeout=60 * 60)
 def get_all_quotas(client_config_id: str) -> list:
     vc = get_vast_client(client_config_id)
     all_quotas = vc.get_quotas()
-    retained_fields = ['path', 'soft_limit', 'hard_limit', 'pretty_state']
+    retained_fields = ["path", "soft_limit", "hard_limit", "pretty_state"]
     return [{field: i[field] for field in retained_fields} for i in all_quotas]
 
 
+@records_quota_update_state
 def set_quota(native_path: str, quota_bytes: int, client_config_id: str, allocation_pk: int) -> None:
-    try:
-        vc = get_vast_client(client_config_id)
-        if native_path and quota_bytes is not None:
-            vast_path = native_path.strip() # remove any leading or trailing whitespace
-            validate_posix_path(vast_path) # validate the path before using it to set the quota
-            quota_match = vc.get_quotas(path=Path(vast_path))
-            if len(quota_match) == 0:
-                logger.error(f"No existing quota found for path {vast_path}. Cannot set quota for this path.")
-                raise ValueError(f"No existing quota found for path {vast_path}. Cannot set quota for this path.")
-            logger.info(f"Updating quota for path {vast_path} to {quota_bytes / 10**12} TB")
-            logger.debug(f"Quota match details: {quota_match[0]}")
-            vc.update_quota_size(quota_match[0]['id'], quota_bytes)
-            update_allocation_attribute_value(Allocation.objects.get(id=allocation_pk), QUOTA_UPDATE_STATE_ATTRIBUTE_NAME, 'success')
-        else:
-            raise ValueError(f"Missing a VAST Path attribute or quota attribute. Cannot set quota without these attributes.")
-    except Exception as e:
-        logger.error(f"Error setting quota for path {native_path} in VAST: {e}")
-        update_allocation_attribute_value(Allocation.objects.get(id=allocation_pk), QUOTA_UPDATE_STATE_ATTRIBUTE_NAME, 'failed')
-        raise e
+    """Task entry point: resize a quota. The decorator records the outcome on the allocation."""
+    if not native_path or quota_bytes is None:
+        raise ValueError("Missing a VAST Path attribute or quota attribute. Cannot set quota without these attributes.")
 
-def create_share(native_path: str, quota_bytes: int, owner: str, group: str, client_config_id: str, allocation_pk: int) -> None:
-    try:
-        vc = get_vast_client(client_config_id)
-        params = get_vast_params(client_config_id)
-        
-        if native_path and quota_bytes:
-            vast_path = native_path.strip() # remove any leading or trailing whitespace
-            validate_posix_path(vast_path) # validate the path before using it to set the quota
-            vast_path = Path(vast_path) # convert to Path object for easier manipulation and to ensure consistent formatting
-            # view create will create the directory
-            view = vc.get_views(path=vast_path)
-            if len(view) > 0:
-                logger.warning(f"{vast_path} View already exists")
-            else:
-                share_name = None if not params.get("include_share") else f"{vast_path.name}$"
-                logger.info(f"Creating view {vast_path}")
-                vc.add_view(path=vast_path, protocols=params.get("protocols"),
-                            policy_id=params.get("view_policy_id"), share_name=share_name)
-            quota_obj = vc.get_quotas(path=vast_path)
-            if len(quota_obj) > 0:
-                logger.warning(f"{vast_path} Quota already exists")
-            else:
-                soft_limit = quota_bytes           
-                margin_percent = params.get("quota_margin_percent", 0)
-                if margin_percent > 0:
-                    soft_limit = int(quota_bytes * (100 - margin_percent) / 100)
-                logger.info(f"Creating quota for {vast_path} with hard limit {quota_bytes / 10**12} TB and soft limit {soft_limit / 10**12} TB")
-                vc.add_quota(name=vast_path.name,
-                            path=vast_path,
-                            hard_limit=quota_bytes,
-                            soft_limit=soft_limit)
-            protected_path = vc.get_protected_paths(source_dir=vast_path)
-            if len(protected_path) > 0:
-                logger.warning(f"{vast_path} Protected path already exists")
-            else:
-                logger.info(f"Creating protected path for {vast_path} with snapshot name {params.get('snapshot_name_template').format(vast_path.name)}")
-                vc.add_protected_path(name=params.get("snapshot_name_template").format(vast_path.name),
-                                    source_dir=vast_path,
-                                    tenant_id=params.get("tenant_id"),
-                                    protection_policy_id=params.get("protection_policy_id"))
-            update_allocation_attribute_value(Allocation.objects.get(id=allocation_pk), SHARE_CREATION_STATE_ATTRIBUTE_NAME, 'success')
-        else:
-            raise ValueError(f"Missing a VAST Path attribute or quota attribute. Cannot create share without these attributes.")
-    except Exception as e:
-        logger.error(f"Error creating share for path {native_path} in VAST: {e}")
-        update_allocation_attribute_value(Allocation.objects.get(id=allocation_pk), SHARE_CREATION_STATE_ATTRIBUTE_NAME, 'failed')
-        raise e
-    
+    vc = get_vast_client(client_config_id)
+    vast_path = native_path.strip()  # remove any leading or trailing whitespace
+    validate_posix_path(vast_path)  # validate the path before using it to set the quota
+    quota_match = vc.get_quotas(path=Path(vast_path))
+    if len(quota_match) == 0:
+        raise ValueError(f"No existing quota found for path {vast_path}. Cannot set quota for this path.")
+    logger.info(f"Updating quota for path {vast_path} to {quota_bytes / 10**12} TB")
+    logger.debug(f"Quota match details: {quota_match[0]}")
+    vc.update_quota_size(quota_match[0]["id"], quota_bytes)
 
-def create_smb_share(native_path: str, quota_bytes: int, owner: str, group: str, client_config_id: str, allocation_pk: int) -> None:
+
+@records_share_creation_state
+def create_share(
+    native_path: str, quota_bytes: int, owner: str, group: str, client_config_id: str, allocation_pk: int
+) -> None:
+    """Task entry point: provision a share. The decorator records the outcome on the allocation."""
+    provision_share(native_path, quota_bytes, client_config_id)
+
+
+def provision_share(native_path: str, quota_bytes: int, client_config_id: str) -> None:
+    """Create the VAST view, quota and protected path for a path.
+
+    Raises on failure and records no allocation state, so that callers which do more work after
+    provisioning can own the share creation state for the whole of their own task.
+    """
+    vc = get_vast_client(client_config_id)
+    params = get_vast_params(client_config_id)
+
+    if not native_path or not quota_bytes:
+        raise ValueError(
+            "Missing a VAST Path attribute or quota attribute. Cannot create share without these attributes."
+        )
+
+    validate_posix_path(native_path.strip())  # validate the path before using it to set the quota
+    vast_path = Path(
+        native_path.strip()
+    )  # convert to Path object for easier manipulation and to ensure consistent formatting
+    # view create will create the directory
+    view = vc.get_views(path=vast_path)
+    if len(view) > 0:
+        logger.warning(f"{vast_path} View already exists")
+    else:
+        share_name = None if not params.get("include_share") else f"{vast_path.name}$"
+        logger.info(f"Creating view {vast_path}")
+        vc.add_view(
+            path=vast_path,
+            protocols=params.get("protocols"),
+            policy_id=params.get("view_policy_id"),
+            share_name=share_name,
+        )
+    add_quota_and_protected_path(vc, params, vast_path, quota_bytes)
+
+
+def add_quota_and_protected_path(vc, params: dict, vast_path: Path, quota_bytes: int) -> None:
+    """Give a view its quota and protected path, if it does not already have them."""
+    quota_obj = vc.get_quotas(path=vast_path)
+    if len(quota_obj) > 0:
+        logger.warning(f"{vast_path} Quota already exists")
+    else:
+        soft_limit = quota_bytes
+        margin_percent = params.get("quota_margin_percent", 0)
+        if margin_percent > 0:
+            soft_limit = int(quota_bytes * (100 - margin_percent) / 100)
+        logger.info(
+            f"Creating quota for {vast_path} with hard limit {quota_bytes / 10**12} TB and soft limit {soft_limit / 10**12} TB"
+        )
+        vc.add_quota(name=vast_path.name, path=vast_path, hard_limit=quota_bytes, soft_limit=soft_limit)
+    protected_path = vc.get_protected_paths(source_dir=vast_path)
+    if len(protected_path) > 0:
+        logger.warning(f"{vast_path} Protected path already exists")
+    else:
+        logger.info(
+            f"Creating protected path for {vast_path} with snapshot name {params.get('snapshot_name_template').format(vast_path.name)}"
+        )
+        vc.add_protected_path(
+            name=params.get("snapshot_name_template").format(vast_path.name),
+            source_dir=vast_path,
+            tenant_id=params.get("tenant_id"),
+            protection_policy_id=params.get("protection_policy_id"),
+        )
+
+
+@records_share_creation_state
+@reschedulable(retry_on=(ActiveDirectoryNotReadyError,), retries=5, wait=5)
+def create_smb_share(
+    native_path: str,
+    quota_bytes: int,
+    owner: str,
+    group: str,
+    client_config_id: str,
+    allocation_pk: int,
+) -> None:
+    """Task entry point: provision an SMB share. The decorator records the outcome.
+
+    Waits for the group to reach AD, as the NFS share tasks do: it runs again every 5 minutes, up to
+    5 times, while the group isn't there yet or AD can't be reached (@reschedulable).
+    """
+    provision_smb_share(native_path, quota_bytes, group, client_config_id)
+
+
+def provision_smb_share(native_path: str, quota_bytes: int, group: str, client_config_id: str) -> None:
+    """Create the VAST SMB view, quota and protected path for a path.
+
+    Raises on failure and records no allocation state, for the same reason as provision_share.
+    """
+    vc = get_vast_client(client_config_id)
+    params = get_vast_params(client_config_id)
+    # RStore's groups are SMB-only, with no POSIX gid: only the group itself must exist
+    _, group_info = lookup_ad_entries(group=group, require_gid=False)
+    if not native_path or not quota_bytes:
+        raise ValueError(
+            "Missing a VAST Path attribute or quota attribute. Cannot create share without these attributes."
+        )
+
+    validate_posix_path(native_path.strip())  # validate the path before using it to set the quota
+    vast_path = Path(
+        native_path.strip()
+    )  # convert to Path object for easier manipulation and to ensure consistent formatting
+    # view create will create the directory
+    view = vc.get_views(path=vast_path)
+    if len(view) > 0:
+        logger.warning(f"{vast_path} View already exists")
+    else:
+        share_name = f"{vast_path.name}$"
+        # create acls
+        acls = [vc.create_acl_from_str(**params["smb_admin_acls"])]
+        acls.append(
+            vc.create_acl_from_str(
+                **{
+                    "perm": "FULL",
+                    "grantee": "groups",
+                    "sid_str": group_info.get("objectSid")[0],
+                    "uid_or_gid": (group_info.get("gidNumber") or [None])[0],
+                }
+            )
+        )
+        logger.info(f"Creating SMB view {vast_path}")
+        vc.add_view(
+            path=vast_path,
+            protocols=params.get("protocols"),
+            policy_id=params.get("view_policy_id"),
+            share_name=share_name,
+            acls=acls,
+        )
+    add_quota_and_protected_path(vc, params, vast_path, quota_bytes)
+
+
+def check_folder(native_path: str, client_config_id: str):
+    vast_path = native_path.strip()  # remove any leading or trailing whitespace
+    validate_posix_path(vast_path)  # validate the path before using it to get the folder
+    vc = get_vast_client(client_config_id)
     try:
-        vc = get_vast_client(client_config_id)
-        params = get_vast_params(client_config_id)
-        ad_search = ADSearch("", "")
-        group_info = ad_search.get_ad_group(group)
-        if not group_info:
-            raise ValueError(f"Group {group} does not exist in Active Directory. Cannot create SMB share without a valid group.")
-        if native_path and quota_bytes:
-            vast_path = native_path.strip() # remove any leading or trailing whitespace
-            validate_posix_path(vast_path) # validate the path before using it to set the quota
-            vast_path = Path(vast_path) # convert to Path object for easier manipulation and to ensure consistent formatting
-            # view create will create the directory
-            view = vc.get_views(path=vast_path)
-            if len(view) > 0:
-                logger.warning(f"{vast_path} View already exists")
-            else:
-                share_name = f"{vast_path.name}$"
-                # create acls
-                acls = [vc.create_acl_from_str(**params['smb_admin_acls'])]
-                acls.append(vc.create_acl_from_str(**{'perm': 'FULL', 'grantee': 'groups', 'sid_str': group_info.get('objectSid')[0], 'uid_or_gid': group_info.get('gidNumber', [None])[0]}))
-                logger.info(f"Creating SMB view {vast_path}")
-                vc.add_view(path=vast_path, protocols=params.get("protocols"),
-                            policy_id=params.get("view_policy_id"), share_name=share_name,
-                            acls=acls)
-            quota_obj = vc.get_quotas(path=vast_path)
-            if len(quota_obj) > 0:
-                logger.warning(f"{vast_path} Quota already exists")
-            else:
-                soft_limit = quota_bytes           
-                margin_percent = params.get("quota_margin_percent", 0)
-                if margin_percent > 0:
-                    soft_limit = int(quota_bytes * (100 - margin_percent) / 100)
-                logger.info(f"Creating quota for {vast_path} with hard limit {quota_bytes / 10**12} TB and soft limit {soft_limit / 10**12} TB")
-                vc.add_quota(name=vast_path.name,
-                            path=vast_path,
-                            hard_limit=quota_bytes,
-                            soft_limit=soft_limit)
-            protected_path = vc.get_protected_paths(source_dir=vast_path)
-            if len(protected_path) > 0:
-                logger.warning(f"{vast_path} Protected path already exists")
-            else:
-                logger.info(f"Creating protected path for {vast_path} with snapshot name {params.get('snapshot_name_template').format(vast_path.name)}")
-                vc.add_protected_path(name=params.get("snapshot_name_template").format(vast_path.name),
-                                    source_dir=vast_path,
-                                    tenant_id=params.get("tenant_id"),
-                                    protection_policy_id=params.get("protection_policy_id"))
-            update_allocation_attribute_value(Allocation.objects.get(id=allocation_pk), SHARE_CREATION_STATE_ATTRIBUTE_NAME, 'success')
-        else:
-            raise ValueError(f"Missing a VAST Path attribute or quota attribute. Cannot create share without these attributes.")
-    except Exception as e:
-        logger.error(f"Error creating share for path {native_path} in VAST: {e}")
-        update_allocation_attribute_value(Allocation.objects.get(id=allocation_pk), SHARE_CREATION_STATE_ATTRIBUTE_NAME, 'failed')
-        raise e
+        return vc.get_folder(vast_path)
+    except requests.exceptions.HTTPError as e:
+        logger.error(f"Error checking folder for path {native_path} in VAST: {e}")
+        raise VastViewNotFoundError(f"Folder not found for path {native_path} in VAST: {e}")
 
 
 def get_vast_client(client_config_id: str):
     from vast_api_client import VASTClient
+
     client_config = get_client_config(client_config_id)
-    return VASTClient(host=client_config.get("host"),
-                    user=client_config.get("user"),
-                    password=client_config.get("password"))
+    return VASTClient(
+        host=client_config.get("host"), user=client_config.get("user"), password=client_config.get("password")
+    )
 
 
 def get_vast_params(client_config_id: str):
-    """Helper function to extract and validate parameters from the client config for a given client_id.
-    """
+    """Helper function to extract and validate parameters from the client config for a given client_id."""
     from vast_api_client import ProtocolEnum
+
     client_config = get_client_config(client_config_id)
     margin_percent = int(client_config.get("quota_margin_percent", 0))
     if margin_percent < 0 or margin_percent >= 100:
-        logger.warning(f"Invalid quota margin percent {margin_percent} in VAST client config. It should be between 0 and 100. Defaulting to 0.")
+        logger.warning(
+            f"Invalid quota margin percent {margin_percent} in VAST client config. It should be between 0 and 100. Defaulting to 0."
+        )
         margin_percent = 0
     protocols = client_config.get("protocols", [])
     valid_protocols = []
@@ -232,12 +308,11 @@ def get_vast_params(client_config_id: str):
         "quota_margin_percent": margin_percent,
         "snapshot_name_template": str(client_config.get("snapshot_name_template")),
         "cluster_path_template": str(client_config.get("cluster_path_template", "/cluster/{directory_name}")),
-        "smb_admin_acls": client_config.get("smb_admin_acls", {})
+        "smb_admin_acls": client_config.get("smb_admin_acls", {}),
     }
 
 
 def native_path_to_cluster_path(vast_path: str, client_config_id: str) -> str:
     vast_params = get_vast_params(client_config_id=client_config_id)
     cluster_path_template = vast_params.get("cluster_path_template")
-    return cluster_path_template.format(directory_name=Path(vast_path).name.lstrip('/').lower())
-
+    return cluster_path_template.format(directory_name=Path(vast_path).name.lstrip("/"))
