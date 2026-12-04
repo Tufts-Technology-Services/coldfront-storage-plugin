@@ -454,8 +454,10 @@ Three tasks make an allocation's folders, for allocations with a `directory_crea
   share exists.
 - **`create_member_folder`** makes one member's folder when they're activated on the allocation.
   The storage plugin's `allocation_activate_user` receiver queues it. It waits for that member and
-  the group to reach AD, and for the allocation's directory, every 3 minutes up to 5 times, so a
-  new member whose UID isn't ready yet waits on their own. A member no longer active on the
+  the group to reach AD, and for the allocation's directory, every 15 minutes up to 8 times (two
+  hours), so a new member whose UID isn't ready yet waits on their own. That's longer than the
+  other tasks wait: a user new to ColdFront often gets their UID requested in the same step that
+  activates them, and a new UID can take an hour to reach AD. A member no longer active on the
   allocation when it runs is skipped. Its runs are named
   `create_folders_<type>_<directory>_<username>`.
 - **`create_folders`** makes the whole tree: `shared`, the PI's folder, and every active member's.
