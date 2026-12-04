@@ -105,6 +105,8 @@ def test_the_member_gets_their_folder(structure_type, folder_step, lab_allocatio
 @patch(RESCHEDULE)
 @patch("storage.directory_structure.tasks.create_project_member_folder")
 def test_a_member_without_a_uid_yet_waits_on_their_own(mock_folder, mock_schedule, ad_search, lab_allocation):
+    """A user new to ColdFront gets a UID requested when their User is made, often in the same step that
+    activates them, and the UID can take an hour to reach AD: the member waits up to two hours for it."""
     activate(lab_allocation, "student01")
     ad_search.get_ad_user.return_value = {"uidNumber": []}
 
@@ -112,7 +114,7 @@ def test_a_member_without_a_uid_yet_waits_on_their_own(mock_folder, mock_schedul
 
     mock_folder.assert_not_called()
     assert result["message"] == (
-        "scheduled:User student01 is in AD but has no UID yet (runs again in 3 minutes, 4 retries left)"
+        "scheduled:User student01 is in AD but has no UID yet (runs again in 15 minutes, 7 retries left)"
     )
     assert import_string(mock_schedule.call_args.args[0]) is directory_tasks.create_member_folder
     assert mock_schedule.call_args.kwargs["username"] == "student01"

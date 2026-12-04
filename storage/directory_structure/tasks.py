@@ -116,17 +116,19 @@ def create_folders(allocation_pk: int, structure_type: str):
 
 @reschedulable(
     retry_on=(ActiveDirectoryNotReadyError, ClusterDirectoryNotVisibleError),
-    retries=5,
-    wait=3,
+    retries=8,
+    wait=15,
     q_options=member_folder_task_options,
 )
 def create_member_folder(allocation_pk: int, structure_type: str, username: str):
     """Create one member's folder in an allocation's directory, when they're activated on it.
 
-    Waits like create_folders, every 3 minutes up to 5 times, for the member and the group to reach
-    AD and for the allocation's directory to be visible on the cluster: so a new member whose UID
-    isn't ready yet waits on their own, rather than failing inside a deploy for everyone. A member
-    no longer active on the allocation by the time it runs is skipped.
+    Waits every 15 minutes, up to 8 times (two hours), for the member and the group to reach AD and
+    for the allocation's directory to be visible on the cluster: so a new member whose UID isn't
+    ready yet waits on their own, rather than failing inside a deploy for everyone. It waits longer
+    than create_folders because a user new to ColdFront often has no UID until their User is made
+    (account_signup requests one then, in the same step that activates them), and a new UID can take
+    an hour to reach AD. A member no longer active on the allocation by the time it runs is skipped.
     """
     allocation, group, cluster_path = _folder_target(allocation_pk, structure_type)
     username = username.strip().lower()
