@@ -14,6 +14,8 @@ from django.utils.module_loading import import_string
 from pyinfra.api.exceptions import PyinfraError
 from pyinfra.facts.files import Directory
 
+from coldfront.core.allocation.models import AllocationStatusChoice
+
 from storage.constants import CLUSTER_PATH_ATTRIBUTE_NAME, ProvisionStatus
 from storage.directory_structure import tasks as directory_tasks
 from storage.directory_structure.course import deploy_course_directory
@@ -197,6 +199,26 @@ def test_folder_creation_fails_once_its_retries_run_out(
         directory_tasks.create_folders(allocation.pk, "hpc_project", retries=0)
 
     mock_schedule.assert_not_called()
+
+
+@patch("coldfront_utils.tasks.reschedulable.schedule")
+@patch("storage.directory_structure.tasks.create_project_folders")
+@patch("storage.directory_structure.tasks.lookup_ad_entries")
+@patch("storage.directory_structure.tasks.get_allocation_group", return_value="g")
+def test_folder_creation_for_an_allocation_no_longer_active_is_skipped(
+    mock_group, mock_lookup, mock_folders, mock_schedule, storage_resource, make_allocation
+):
+    """A retry, or a re-run by hand, after the allocation has expired: its directory may be gone."""
+    allocation = make_allocation(storage_resource, attributes={CLUSTER_PATH_ATTRIBUTE_NAME: "/cluster/tufts/p"})
+    allocation.status = AllocationStatusChoice.objects.get_or_create(name="Expired")[0]
+    allocation.save()
+
+    result = directory_tasks.create_folders(allocation.pk, "hpc_project")
+
+    mock_lookup.assert_not_called()
+    mock_folders.assert_not_called()
+    mock_schedule.assert_not_called()
+    assert result == {"message": f"successful:skipped: allocation {allocation.pk} is Expired, not Active"}
 
 
 # --- the deploys check their arguments before using them -----------------------------------------

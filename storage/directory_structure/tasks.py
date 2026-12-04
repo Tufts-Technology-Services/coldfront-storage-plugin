@@ -84,6 +84,19 @@ def _folder_target(allocation_pk: int, structure_type: str):
     return allocation, group, Path(aa.first().value)
 
 
+def _skip_unless_allocation_active(allocation) -> dict | None:
+    """The skipped result for an allocation that isn't Active, or None for one that is.
+
+    The receiver queues folders only for an Active allocation, but a retry, or a re-run by hand, can
+    run after the allocation has expired, when its directory may be gone. So each run checks again.
+    """
+    if allocation.status.name == "Active":
+        return None
+    message = f"skipped: allocation {allocation.pk} is {allocation.status.name}, not Active"
+    logger.info(message)
+    return build_task_result(ProvisionStatus.SUCCESSFUL, message)
+
+
 @reschedulable(
     retry_on=(ActiveDirectoryNotReadyError, ClusterDirectoryNotVisibleError),
     retries=5,
@@ -95,12 +108,15 @@ def create_folders(allocation_pk: int, structure_type: str):
 
     The full tree: `shared`, and a folder for the PI and for every active member. A member being
     activated runs create_member_folder instead; this is for putting a whole tree right, such as
-    after an outage.
+    after an outage. Skipped if the allocation is no longer Active when it runs.
 
     Not a state-recording task, so a run that has to wait returns @reschedulable's scheduled
     result, which the task report shows: it runs again every 3 minutes, up to 5 times.
     """
     allocation, group, cluster_path = _folder_target(allocation_pk, structure_type)
+    skipped = _skip_unless_allocation_active(allocation)
+    if skipped:
+        return skipped
     owner = allocation.project.pi.username
     members = allocation.allocationuser_set.filter(status__name="Active").values_list("user__username", flat=True)
     # the folders are owned by the PI and the group, so both must be in AD first
@@ -128,9 +144,13 @@ def create_member_folder(allocation_pk: int, structure_type: str, username: str)
     ready yet waits on their own, rather than failing inside a deploy for everyone. It waits longer
     than create_folders because a user new to ColdFront often has no UID until their User is made
     (account_signup requests one then, in the same step that activates them), and a new UID can take
-    an hour to reach AD. A member no longer active on the allocation by the time it runs is skipped.
+    an hour to reach AD. A run is skipped if, by the time it runs, the allocation is no longer Active
+    or the member is no longer active on it.
     """
     allocation, group, cluster_path = _folder_target(allocation_pk, structure_type)
+    skipped = _skip_unless_allocation_active(allocation)
+    if skipped:
+        return skipped
     username = username.strip().lower()
     # it becomes a directory name, so check it first: a bad one fails at once, without waiting
     validate_username(username)
