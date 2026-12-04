@@ -31,6 +31,7 @@ from coldfront.core.project.models import ProjectAttribute
 from coldfront.core.resource.models import ResourceAttribute
 
 from .constants import (
+    ADMIN_GROUP_ATTRIBUTE_NAME,
     GROUP_ATTRIBUTE_NAME,
     QUOTA_ATTRIBUTE_NAME,
     QUOTA_UPDATE_MESSAGE_ATTRIBUTE_NAME,
@@ -376,6 +377,24 @@ def get_allocation_group(allocation):
         if pa.exists():
             group = pa.first().value
     return group
+
+
+def get_allocation_admin_group(allocation):
+    """The group a course allocation's folders belong to: the project's Admin Group attribute, or
+    `{group}admin` for a project without one. None when the allocation has no group at all.
+
+    user_management keeps the project's PI and Managers in the Admin Group.
+    """
+    admin_group = (
+        allocation.project.projectattribute_set.filter(proj_attr_type__name=ADMIN_GROUP_ATTRIBUTE_NAME)
+        .values_list("value", flat=True)
+        .first()
+    )
+    if admin_group and admin_group.strip():
+        return admin_group.strip()
+    group = get_allocation_group(allocation)
+    # the name course folders used before projects had an Admin Group attribute
+    return f"{group.strip()}admin" if group else None
 
 
 class ActiveDirectoryNotReadyError(Exception):

@@ -3,9 +3,16 @@ from pathlib import Path
 
 from coldfront_utils.tasks import RetryLater, reschedulable
 
+from coldfront.core.allocation.models import Allocation
+
 from storage.directory_structure.tasks import create_course_folders
 from storage.directory_structure.utils import ClusterDirectoryNotVisibleError
-from storage.utils import ActiveDirectoryNotReadyError, lookup_ad_entries, records_share_creation_state
+from storage.utils import (
+    ActiveDirectoryNotReadyError,
+    get_allocation_admin_group,
+    lookup_ad_entries,
+    records_share_creation_state,
+)
 from storage.vast.errors import VastViewNotFoundError
 
 from .vast import check_folder, native_path_to_cluster_path, provision_share
@@ -43,6 +50,9 @@ def create_course_share(
 
     # before any VAST calls, so waiting for AD doesn't repeat them on every retry. raises ActiveDirectoryNotReadyError if AD isn't ready
     lookup_ad_entries(owner, group)
+    # the course's folders belong to its admin group as well, so it must be in AD too
+    admin_group = get_allocation_admin_group(Allocation.objects.get(pk=allocation_pk)) or f"{group.strip()}admin"
+    lookup_ad_entries(group=admin_group)
     # skipped once VAST is done, so waiting for the cluster directory doesn't repeat them either
     if not share_provisioned:
         provision_share(
@@ -53,7 +63,7 @@ def create_course_share(
         check_folder(native_path, client_config_id=client_config_id)
     cluster_path = Path(native_path_to_cluster_path(native_path, client_config_id=client_config_id))
     try:
-        create_course_folders(cluster_path=cluster_path, owner=owner, group=group, members=[])
+        create_course_folders(cluster_path=cluster_path, owner=owner, group=group, members=[], admin_group=admin_group)
     except ClusterDirectoryNotVisibleError as e:
         # the last step: VAST is done by now, so the retry only has to create the folders
         raise RetryLater(str(e), share_provisioned=True) from e
