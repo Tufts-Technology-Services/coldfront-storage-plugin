@@ -457,13 +457,16 @@ Three tasks make an allocation's folders, for allocations with a `directory_crea
   the group to reach AD, and for the allocation's directory, every 15 minutes up to 8 times (two
   hours), so a new member whose UID isn't ready yet waits on their own. That's longer than the
   other tasks wait: a user new to ColdFront often gets their UID requested in the same step that
-  activates them, and a new UID can take an hour to reach AD. A member no longer active on the
-  allocation when it runs is skipped. Its runs are named
+  activates them, and a new UID can take an hour to reach AD. A run is skipped if, when it runs,
+  the allocation is no longer Active or the member is no longer active on it. Its runs are named
   `create_folders_<type>_<directory>_<username>`.
 - **`create_folders`** makes the whole tree: `shared`, the PI's folder, and every active member's.
   It's for putting a tree right, for example after an outage. Queue it with
   `create_directory(allocation_pk, structure_type)` from `storage.tasks`. Its runs are named
   `create_folders_<type>_<directory>`.
+
+`create_member_folder` and `create_folders` check the allocation is still Active each time they run,
+as well as when they're queued: a retry, or a re-run by hand, after it has expired is skipped.
 
 All of them can run again safely. A folder that's already there keeps its contents, and its
 owner, group and mode are set again.

@@ -13,7 +13,7 @@ import pytest
 from django.contrib.auth.models import User
 from django.utils.module_loading import import_string
 
-from coldfront.core.allocation.models import AllocationUserStatusChoice
+from coldfront.core.allocation.models import AllocationStatusChoice, AllocationUserStatusChoice
 from coldfront.core.allocation.signals import allocation_activate_user
 
 from storage.constants import CLUSTER_PATH_ATTRIBUTE_NAME, GROUP_ATTRIBUTE_NAME
@@ -147,6 +147,23 @@ def test_a_member_no_longer_active_is_skipped(mock_folder, ad_search, lab_alloca
     mock_folder.assert_not_called()
     ad_search.get_ad_user.assert_not_called()
     assert result == {"message": f"successful:skipped: student01 is no longer active on allocation {lab_allocation.pk}"}
+
+
+@patch(RESCHEDULE)
+@patch("storage.directory_structure.tasks.create_project_member_folder")
+def test_a_member_of_an_allocation_no_longer_active_is_skipped(mock_folder, mock_schedule, ad_search, lab_allocation):
+    """The receiver queues a folder only for an Active allocation, but a retry, or a re-run by hand, can
+    come after the allocation has expired, and its directory may be gone: it's skipped, not waited for."""
+    activate(lab_allocation, "student01")
+    lab_allocation.status = AllocationStatusChoice.objects.get_or_create(name="Expired")[0]
+    lab_allocation.save()
+
+    result = directory_tasks.create_member_folder(lab_allocation.pk, "hpc_project", "student01")
+
+    mock_folder.assert_not_called()
+    mock_schedule.assert_not_called()
+    ad_search.get_ad_user.assert_not_called()
+    assert result == {"message": f"successful:skipped: allocation {lab_allocation.pk} is Expired, not Active"}
 
 
 @patch("storage.directory_structure.tasks.create_project_member_folder")
