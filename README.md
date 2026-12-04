@@ -471,6 +471,12 @@ as well as when they're queued: a retry, or a re-run by hand, after it has expir
 All of them can run again safely. A folder that's already there keeps its contents, and its
 owner, group and mode are set again.
 
+A course's `shared` and member folders belong to its **admin group**, the group of the course's PI
+and Managers, which the user_management plugin keeps up to date. The name comes from the project's
+`Admin Group` attribute (`ADMIN_GROUP_ATTRIBUTE_NAME`). A project without one uses `{group}admin`, as
+course folders always did. All three tasks wait for the admin group to reach AD with a GID, the same
+way they wait for the course group. Project layouts don't use an admin group.
+
 ### Waiting for the cluster directory
 
 Folder creation, all three tasks above, uses pyinfra to make the folders on `POSIX_FILESYSTEM_HOST`. It does not make the share's top

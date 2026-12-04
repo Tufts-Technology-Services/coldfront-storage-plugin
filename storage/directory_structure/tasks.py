@@ -15,6 +15,7 @@ from storage.directory_structure.utils import ClusterDirectoryNotVisibleError
 from storage.utils import (
     ActiveDirectoryNotReadyError,
     build_task_result,
+    get_allocation_admin_group,
     get_allocation_group,
     lookup_ad_entries,
     validate_dirname,
@@ -124,7 +125,10 @@ def create_folders(allocation_pk: int, structure_type: str):
     if structure_type == "hpc_project":
         create_project_folders(cluster_path, owner, group, list(members))
     else:
-        create_course_folders(cluster_path, owner, group, list(members))
+        admin_group = get_allocation_admin_group(allocation)
+        # a course's folders belong to its admin group as well, so it must be in AD too
+        lookup_ad_entries(group=admin_group)
+        create_course_folders(cluster_path, owner, group, list(members), admin_group=admin_group)
     return build_task_result(
         ProvisionStatus.SUCCESSFUL, f"created {structure_type} folders for allocation {allocation_pk}"
     )
@@ -163,7 +167,10 @@ def create_member_folder(allocation_pk: int, structure_type: str, username: str)
     if structure_type == "hpc_project":
         create_project_member_folder(cluster_path, username, group)
     else:
-        create_course_member_folder(cluster_path, username, group)
+        # a course member's folder belongs to the course's admin group, so it must be in AD too
+        admin_group = get_allocation_admin_group(allocation)
+        lookup_ad_entries(group=admin_group)
+        create_course_member_folder(cluster_path, username, admin_group)
     return build_task_result(ProvisionStatus.SUCCESSFUL, f"created {username}'s folder in {cluster_path}")
 
 
@@ -181,7 +188,7 @@ def create_project_member_folder(cluster_path: Path, username: str, group: str):
     runner.run()
 
 
-def create_course_member_folder(cluster_path: Path, username: str, group: str):
+def create_course_member_folder(cluster_path: Path, username: str, admin_group: str):
     validate_dirname(cluster_path.name)
     runner = PosixDeploymentRunner()
     runner.add_deployment(
@@ -189,7 +196,7 @@ def create_course_member_folder(cluster_path: Path, username: str, group: str):
         parent_directory=cluster_path.parent,
         course_directory_name=cluster_path.name,
         username=username,
-        admin_group=f"{group.strip()}admin",
+        admin_group=admin_group.strip(),
         require_existing=True,
     )
     runner.run()
@@ -219,10 +226,10 @@ def create_scratch_folders(parent_path: Path, owner: str):
     runner.run()
 
 
-def create_course_folders(cluster_path: Path, owner: str, group: str, members: list):
+def create_course_folders(cluster_path: Path, owner: str, group: str, members: list, admin_group: str):
     owner = owner.strip().lower()
     group = group.strip()
-    admin_group = f"{group}admin"
+    admin_group = admin_group.strip()
     validate_dirname(cluster_path.name)
     runner = PosixDeploymentRunner()
     runner.add_deployment(

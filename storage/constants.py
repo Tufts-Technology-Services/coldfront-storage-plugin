@@ -33,6 +33,9 @@ QUOTA_REPORT_DATE_ATTRIBUTE_NAME = ENV.str("QUOTA_REPORT_DATE_ATTRIBUTE_NAME", d
 USAGE_IN_BYTES_ATTRIBUTE_NAME = ENV.str("USAGE_IN_BYTES_ATTRIBUTE_NAME", default="reported_usage_bytes")
 USAGE_REPORT_DATE_ATTRIBUTE_NAME = ENV.str("USAGE_REPORT_DATE_ATTRIBUTE_NAME", default="usage_report_date")
 GROUP_ATTRIBUTE_NAME = ENV.str("GROUP_ATTRIBUTE_NAME", default="Group")
+# the project attribute naming the group of a project's PI and Managers, kept by user_management: course
+# folders belong to it
+ADMIN_GROUP_ATTRIBUTE_NAME = ENV.str("ADMIN_GROUP_ATTRIBUTE_NAME", default="Admin Group")
 STORAGE_LOG_ONLY = ENV.bool("STORAGE_LOG_ONLY", default=True)
 # a batch task fails when more than this share of the allocations it looked up went wrong;
 # fewer is reported in the task's counts, so one bad allocation doesn't fail the whole run

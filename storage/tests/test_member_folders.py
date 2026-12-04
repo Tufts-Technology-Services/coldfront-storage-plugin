@@ -89,16 +89,20 @@ def test_the_name_starts_like_the_full_trees(lab_allocation):
 
 
 @pytest.mark.parametrize(
-    "structure_type, folder_step",
-    [("hpc_project", "create_project_member_folder"), ("hpc_course", "create_course_member_folder")],
+    "structure_type, folder_step, folder_group",
+    [
+        ("hpc_project", "create_project_member_folder", "desjardinslab"),
+        # a course member's folder is in the admin group: without an Admin Group attribute, {group}admin
+        ("hpc_course", "create_course_member_folder", "desjardinslabadmin"),
+    ],
 )
-def test_the_member_gets_their_folder(structure_type, folder_step, lab_allocation):
+def test_the_member_gets_their_folder(structure_type, folder_step, folder_group, lab_allocation):
     activate(lab_allocation, "student01")
 
     with patch(f"storage.directory_structure.tasks.{folder_step}") as mock_folder:
         result = directory_tasks.create_member_folder(lab_allocation.pk, structure_type, "student01")
 
-    mock_folder.assert_called_once_with(Path(LAB_DIR), "student01", "desjardinslab")
+    mock_folder.assert_called_once_with(Path(LAB_DIR), "student01", folder_group)
     assert result == {"message": f"successful:created student01's folder in {LAB_DIR}"}
 
 
