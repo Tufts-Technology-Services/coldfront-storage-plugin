@@ -1984,7 +1984,7 @@ wheels = [
 [[package]]
 name = "vast-api-client"
 version = "0.4.0"
-source = { git = "https://github.com/Tufts-Technology-Services/vast-api-client.git#975e1a23f615b9cb60aa3ee32bf6d809bc71dd34" }
+source = { git = "https://github.com/Tufts-Technology-Services/vast-api-client.git#f22083e1cf77ccb6447e273a4b7d12ac5d25cd7d" }
 dependencies = [
     { name = "certifi" },
     { name = "pydantic" },
