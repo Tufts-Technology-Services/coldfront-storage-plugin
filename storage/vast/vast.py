@@ -1,10 +1,13 @@
 import datetime
 import logging
+import time
 from pathlib import Path
 
 import requests
-from coldfront_utils import bytes_to_units, ttl_cache, update_allocation_attribute_value, validate_posix_path
+import urllib3
+from coldfront_utils import bytes_to_units, update_allocation_attribute_value, validate_posix_path
 from coldfront_utils.tasks import reschedulable
+from django.core.cache import cache
 
 from coldfront.core.resource.models import Resource
 
@@ -23,9 +26,23 @@ from storage.utils import (
     records_share_creation_state,
     require_path_attribute_type,
 )
-from storage.vast.errors import VastQuotaNotFoundError, VastViewNotFoundError
+from storage.vast.errors import VastQuotaListingError, VastQuotaNotFoundError, VastViewNotFoundError
 
 logger = logging.getLogger(__name__)
+
+# The whole quota listing took 20-31s on RStore (2026-12), and django-q stops a task at 120s, so this
+# leaves room to update the allocations afterwards
+QUOTA_LISTING_TIMEOUT = urllib3.Timeout(connect=10, read=75)
+# how long a listing is kept, for every task using the same client config
+QUOTA_LISTING_CACHE_SECONDS = 60 * 60
+# How long one task may hold the listing to itself: longer than the listing can take (connect, read
+# and a second connect), shorter than django-q's 120s. A task stopped while listing frees it this way
+QUOTA_LISTING_LOCK_SECONDS = 100
+# How long a failed listing is kept, so the tasks that were waiting on it fail with its error rather
+# than each sending the same slow listing again; about a task's lifetime
+QUOTA_LISTING_FAILURE_SECONDS = 120
+# how often a waiting task checks for the listing
+QUOTA_LISTING_POLL_SECONDS = 2
 
 
 def get_quotas_batch(resource_id, client_config_id):
@@ -80,7 +97,7 @@ def get_quotas_batch(resource_id, client_config_id):
 
 
 def get_quota(native_path: str, client_config_id: str) -> dict:
-    # get_all_quotas is decorated with @ttl_cache, so it will return cached data if available
+    # get_all_quotas keeps the listing for an hour
     return find_quota(get_all_quotas(client_config_id), native_path)
 
 
@@ -96,10 +113,41 @@ def find_quota(all_quotas: list, native_path: str) -> dict:
         raise VastQuotaNotFoundError(f"No matching quota found in cached VAST quotas for path {vast_path}")
 
 
-@ttl_cache(timeout=60 * 60)
 def get_all_quotas(client_config_id: str) -> list:
+    """
+    Every quota on the client config's VAST, kept for an hour. The batch tasks for one client config
+    start together, so only one of them asks VAST; the rest wait for its listing.
+    :raises VastQuotaListingError: the listing another task sent, which this one waited on, failed
+    """
+    # Django's cache is Redis on the hosts, so every django-q worker sees the same keys
+    key_prefix = f"storage:vast:quota_listing:{client_config_id}"
+    listing_key, failure_key, lock_key = f"{key_prefix}:quotas", f"{key_prefix}:failure", f"{key_prefix}:lock"
+    while True:
+        all_quotas = cache.get(listing_key)
+        if all_quotas is not None:
+            return all_quotas
+        failure = cache.get(failure_key)
+        if failure is not None:
+            raise VastQuotaListingError(f"Listing the quotas for client config {client_config_id} failed: {failure}")
+        # add() sets the key only if it's missing, so one task gets to list
+        if cache.add(lock_key, True, timeout=QUOTA_LISTING_LOCK_SECONDS):
+            try:
+                all_quotas = fetch_all_quotas(client_config_id)
+            except Exception as error:
+                cache.set(failure_key, f"{type(error).__name__}: {error}", timeout=QUOTA_LISTING_FAILURE_SECONDS)
+                raise
+            else:
+                cache.set(listing_key, all_quotas, timeout=QUOTA_LISTING_CACHE_SECONDS)
+                return all_quotas
+            finally:
+                cache.delete(lock_key)
+        time.sleep(QUOTA_LISTING_POLL_SECONDS)
+
+
+def fetch_all_quotas(client_config_id: str) -> list:
+    """Every quota on the client config's VAST, asked for now, with only the fields the plugin uses."""
     vc = get_vast_client(client_config_id)
-    all_quotas = vc.get_quotas()
+    all_quotas = vc.get_quotas(timeout=QUOTA_LISTING_TIMEOUT)
     retained_fields = ["path", "soft_limit", "hard_limit", "pretty_state"]
     return [{field: i[field] for field in retained_fields} for i in all_quotas]
 
