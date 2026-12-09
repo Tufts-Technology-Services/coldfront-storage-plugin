@@ -23,3 +23,10 @@ class VastQuotaNotFoundError(VastNotFoundError, ValueError):
 
     Also a ValueError, which is what a missing quota raised before this class existed.
     """
+
+
+class VastQuotaListingError(VastError):
+    """Raised when another task's listing of VAST's quotas, which this one was waiting on, failed.
+
+    The task that sent it raises VAST's own error; the ones waiting raise this, with that error's text.
+    """
