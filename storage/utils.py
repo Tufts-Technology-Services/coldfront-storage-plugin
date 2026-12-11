@@ -34,6 +34,8 @@ from .constants import (
     ADMIN_GROUP_ATTRIBUTE_NAME,
     GROUP_ATTRIBUTE_NAME,
     QUOTA_ATTRIBUTE_NAME,
+    QUOTA_IN_BYTES_ATTRIBUTE_NAME,
+    QUOTA_REPORT_DATE_ATTRIBUTE_NAME,
     QUOTA_UPDATE_MESSAGE_ATTRIBUTE_NAME,
     QUOTA_UPDATE_STATE_ATTRIBUTE_NAME,
     SHARE_CREATION_MESSAGE_ATTRIBUTE_NAME,
@@ -135,6 +137,27 @@ def _allocation_from_call(func, args, kwargs):
     bound = signature.bind(*args, **kwargs)
     bound.apply_defaults()
     return Allocation.objects.get(id=bound.arguments["allocation_pk"])
+
+
+def record_reported_quota(allocation, quota_bytes: int) -> None:
+    """Record the quota the storage system reports for an allocation: its bytes, the quota attribute in the
+    plugin's units, and the report date. What the nightly quota batch writes, and a quota update writes
+    back."""
+    update_allocation_attribute_value(allocation, QUOTA_IN_BYTES_ATTRIBUTE_NAME, quota_bytes)
+    quota = round(bytes_to_units(quota_bytes, STORAGE_PLUGIN_STORAGE_UNITS), 2)
+    if not _same_number(allocation.get_attribute(QUOTA_ATTRIBUTE_NAME, expand=False, typed=False), quota):
+        update_allocation_attribute_value(allocation, QUOTA_ATTRIBUTE_NAME, quota)
+    # local time, as the batch has always written it: the storage systems give no time of their own
+    update_allocation_attribute_value(allocation, QUOTA_REPORT_DATE_ATTRIBUTE_NAME, datetime.now().isoformat())
+
+
+def _same_number(stored, number: float) -> bool:
+    """Whether a stored attribute value is `number`, compared as numbers: "16" from a change request and
+    16.0 from the storage system are the same quota, and rewriting one as the other adds a history row."""
+    try:
+        return float(stored) == number
+    except (TypeError, ValueError):
+        return False
 
 
 def set_share_creation_state(

@@ -1,22 +1,17 @@
-import datetime
 import logging
 
-from coldfront_utils import bytes_to_units, update_allocation_attribute_value, validate_posix_path
+from coldfront_utils import validate_posix_path
 from coldfront_utils.tasks import reschedulable
 
+from coldfront.core.allocation.models import Allocation
 from coldfront.core.resource.models import Resource
 
-from .constants import (
-    QUOTA_ATTRIBUTE_NAME,
-    QUOTA_IN_BYTES_ATTRIBUTE_NAME,
-    QUOTA_REPORT_DATE_ATTRIBUTE_NAME,
-    STORAGE_PLUGIN_STORAGE_UNITS,
-)
 from .utils import (
     ActiveDirectoryNotReadyError,
     BatchTally,
     get_client_config,
     lookup_ad_entries,
+    record_reported_quota,
     records_quota_update_state,
     records_share_creation_state,
     require_path_attribute_type,
@@ -35,8 +30,29 @@ def set_quota(native_path: str, quota_bytes: int, client_config_id: str, allocat
     if not share_details:
         raise ValueError(f"Dataset {truenas_path} does not exist. Please create it first.")
     # truenas path looks like f"/mnt/{conf['parent_dataset']}/{project_name}"
-    logger.info(f"Setting quota for path {truenas_path} to {quota_bytes / 10**12} TB")
-    tc.update_quota(truenas_path, quota_bytes)
+    if share_details["refquota"]["parsed"] == quota_bytes:
+        # update_quota raises for a quota that's already set; a re-run must not fail for a quota in place
+        logger.info(f"Quota for path {truenas_path} is already {quota_bytes / 10**12} TB")
+    else:
+        logger.info(f"Setting quota for path {truenas_path} to {quota_bytes / 10**12} TB")
+        tc.update_quota(truenas_path, quota_bytes)
+    write_back_quota(truenas_path, client_config_id, allocation_pk)
+
+
+def write_back_quota(native_path: str, client_config_id: str, allocation_pk: int) -> None:
+    """Record the quota TrueNAS now reports for the dataset on the allocation, as the nightly batch does.
+
+    Called once a quota update or share creation has done its work on TrueNAS. A failure here is logged,
+    not raised: the work is done, and the next batch run records the quota.
+    """
+    truenas_path = native_path.strip()
+    try:
+        dataset = get_truenas_client(client_config_id).get_dataset_info(truenas_path)
+        if not dataset:
+            raise ValueError(f"no dataset at {truenas_path}")
+        record_reported_quota(Allocation.objects.get(pk=allocation_pk), dataset["quota"])
+    except Exception as error:
+        logger.warning(f"Couldn't record the quota TrueNAS reports for allocation {allocation_pk}: {error}")
 
 
 def get_quotas_batch(resource_id, client_config_id):
@@ -61,15 +77,7 @@ def get_quotas_batch(resource_id, client_config_id):
                     logger.warning(f"No TrueNAS dataset for allocation {allocation} with path {storage_path}")
                     tally.unmatched += 1
                     continue
-                current_quota = r[0]["quota"]
-                report_date = datetime.datetime.now()  # TrueNAS API does not provide a timestamp for when the quota information was last updated, so we will use the current time as the report date
-                update_allocation_attribute_value(allocation, QUOTA_IN_BYTES_ATTRIBUTE_NAME, current_quota)
-                update_allocation_attribute_value(
-                    allocation,
-                    QUOTA_ATTRIBUTE_NAME,
-                    str(round(bytes_to_units(current_quota, STORAGE_PLUGIN_STORAGE_UNITS), 2)),
-                )
-                update_allocation_attribute_value(allocation, QUOTA_REPORT_DATE_ATTRIBUTE_NAME, report_date.isoformat())
+                record_reported_quota(allocation, r[0]["quota"])
                 tally.updated += 1
 
             except Exception as e:
@@ -89,6 +97,7 @@ def create_share(
 ) -> None:
     """Task entry point: provision a share. The decorator records the outcome on the allocation."""
     provision_share(native_path, quota_bytes, owner, group, client_config_id)
+    write_back_quota(native_path, client_config_id, allocation_pk)
 
 
 def provision_share(native_path: str, quota_bytes: int, owner: str, group: str, client_config_id: str) -> None:
@@ -143,6 +152,7 @@ def create_share_wait_for_group(
     """Task entry point: create_share, but waiting for the group to reach AD (@reschedulable)."""
     # the action, not the create_share task: nesting the tasks would nest their state handling
     provision_share(native_path, quota_bytes, owner, group, client_config_id)
+    write_back_quota(native_path, client_config_id, allocation_pk)
 
 
 def get_truenas_client(client_config_id):

@@ -8,7 +8,7 @@ from storage.directory_structure.utils import ClusterDirectoryNotVisibleError
 from storage.utils import ActiveDirectoryNotReadyError, lookup_ad_entries, records_share_creation_state
 from storage.vast.errors import VastViewNotFoundError
 
-from .vast import check_folder, native_path_to_cluster_path, provision_share
+from .vast import check_folder, native_path_to_cluster_path, provision_share, write_back_quota
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +51,7 @@ def create_project_share(
             client_config_id=client_config_id,
         )
         check_folder(native_path, client_config_id=client_config_id)
+        write_back_quota(native_path, client_config_id, allocation_pk)
     try:
         create_project_share_file_structure(
             native_path=native_path, owner=owner, group=group, client_config_id=client_config_id

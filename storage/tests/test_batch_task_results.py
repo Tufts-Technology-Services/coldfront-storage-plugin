@@ -73,7 +73,7 @@ def vast_quota_mocks():
     """Stub VAST's quota list, so the batch looks each allocation up in it."""
     with (
         patch("storage.vast.vast.get_client_config", return_value={"native_path_attribute_name": VAST_PATH}),
-        patch("storage.vast.vast.update_allocation_attribute_value"),
+        patch("storage.vast.vast.record_reported_quota"),
         patch("storage.vast.vast.get_all_quotas", return_value=[vast_quota("/projects/good")]) as get_all_quotas,
     ):
         yield get_all_quotas
@@ -144,7 +144,7 @@ def test_vast_quotas_fail_when_most_paths_have_no_quota(vast_quota_mocks, storag
 # --- TrueNAS quotas ----------------------------------------------------------------------------
 
 
-@patch("storage.truenas.update_allocation_attribute_value")
+@patch("storage.truenas.record_reported_quota")
 @patch("storage.truenas.get_truenas_client")
 def test_truenas_quotas_count_each_allocation(mock_client, mock_update, storage_resource, make_allocation):
     mock_client.return_value.get_all_datasets.return_value = [{"mountpoint": "/mnt/t2/a", "quota": 10**12}]
@@ -158,7 +158,7 @@ def test_truenas_quotas_count_each_allocation(mock_client, mock_update, storage_
     }
 
 
-@patch("storage.truenas.update_allocation_attribute_value")
+@patch("storage.truenas.record_reported_quota")
 @patch("storage.truenas.get_truenas_client")
 def test_a_path_truenas_has_no_dataset_for_is_unmatched_not_failed(
     mock_client, mock_update, storage_resource, make_allocation
@@ -176,7 +176,7 @@ def test_a_path_truenas_has_no_dataset_for_is_unmatched_not_failed(
     }
 
 
-@patch("storage.truenas.update_allocation_attribute_value")
+@patch("storage.truenas.record_reported_quota")
 @patch("storage.truenas.get_truenas_client")
 def test_a_truenas_path_with_stray_spaces_still_matches(mock_client, mock_update, storage_resource, make_allocation):
     mock_client.return_value.get_all_datasets.return_value = [{"mountpoint": "/mnt/t2/a", "quota": 10**12}]

@@ -15,7 +15,7 @@ from storage.utils import (
 )
 from storage.vast.errors import VastViewNotFoundError
 
-from .vast import check_folder, native_path_to_cluster_path, provision_share
+from .vast import check_folder, native_path_to_cluster_path, provision_share, write_back_quota
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +61,7 @@ def create_course_share(
             client_config_id=client_config_id,
         )
         check_folder(native_path, client_config_id=client_config_id)
+        write_back_quota(native_path, client_config_id, allocation_pk)
     cluster_path = Path(native_path_to_cluster_path(native_path, client_config_id=client_config_id))
     try:
         create_course_folders(cluster_path=cluster_path, owner=owner, group=group, members=[], admin_group=admin_group)

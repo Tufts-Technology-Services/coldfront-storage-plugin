@@ -236,7 +236,10 @@ def test_vast_set_quota_records_failure(mock_client, quota_allocation):
 
 @patch("storage.truenas.get_truenas_client")
 def test_truenas_set_quota_records_success(mock_client, quota_allocation):
-    mock_client.return_value.get_dataset_info.return_value = {"id": "tank/p"}
+    # what get_dataset_info returns with details (the quota now) and without (read back after the update)
+    mock_client.return_value.get_dataset_info.side_effect = lambda path, details=False: (
+        {"name": "tank/p", "refquota": {"parsed": 5}} if details else {"quota": 10}
+    )
 
     truenas.set_quota("/mnt/p", 10, "tier2", quota_allocation.pk)
 

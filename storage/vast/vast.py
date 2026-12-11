@@ -1,27 +1,22 @@
-import datetime
 import logging
 import time
 from pathlib import Path
 
 import requests
 import urllib3
-from coldfront_utils import bytes_to_units, update_allocation_attribute_value, validate_posix_path
+from coldfront_utils import validate_posix_path
 from coldfront_utils.tasks import reschedulable
 from django.core.cache import cache
 
+from coldfront.core.allocation.models import Allocation
 from coldfront.core.resource.models import Resource
 
-from storage.constants import (
-    QUOTA_ATTRIBUTE_NAME,
-    QUOTA_IN_BYTES_ATTRIBUTE_NAME,
-    QUOTA_REPORT_DATE_ATTRIBUTE_NAME,
-    STORAGE_PLUGIN_STORAGE_UNITS,
-)
 from storage.utils import (
     ActiveDirectoryNotReadyError,
     BatchTally,
     get_client_config,
     lookup_ad_entries,
+    record_reported_quota,
     records_quota_update_state,
     records_share_creation_state,
     require_path_attribute_type,
@@ -64,21 +59,7 @@ def get_quotas_batch(resource_id, client_config_id):
             logger.info(f"Getting quota for allocation {allocation.pk} with path {vast_path}")
             try:
                 # validates the path, inside the try so that one bad path fails only its own allocation
-                q = find_quota(all_quotas, vast_path)
-                if "soft_limit" in q and q["soft_limit"] is not None:
-                    current_quota = q["soft_limit"]
-                elif "hard_limit" in q and q["hard_limit"] is not None:
-                    current_quota = q["hard_limit"]
-                else:
-                    current_quota = 0
-                report_date = datetime.datetime.now()  # VAST API does not provide a timestamp for when the quota information was last updated, so we will use the current time as the report date
-                update_allocation_attribute_value(allocation, QUOTA_IN_BYTES_ATTRIBUTE_NAME, current_quota)
-                update_allocation_attribute_value(
-                    allocation,
-                    QUOTA_ATTRIBUTE_NAME,
-                    round(bytes_to_units(current_quota, STORAGE_PLUGIN_STORAGE_UNITS), 2),
-                )
-                update_allocation_attribute_value(allocation, QUOTA_REPORT_DATE_ATTRIBUTE_NAME, report_date.isoformat())
+                record_reported_quota(allocation, quota_limit_bytes(find_quota(all_quotas, vast_path)))
                 tally.updated += 1
 
             except VastQuotaNotFoundError as e:
@@ -94,6 +75,15 @@ def get_quotas_batch(resource_id, client_config_id):
             )
             tally.skipped += 1
     return tally.task_result()
+
+
+def quota_limit_bytes(quota: dict) -> int:
+    """The size of a VAST quota, as ColdFront records it: the soft limit, else the hard limit, else 0."""
+    if quota.get("soft_limit") is not None:
+        return quota["soft_limit"]
+    if quota.get("hard_limit") is not None:
+        return quota["hard_limit"]
+    return 0
 
 
 def get_quota(native_path: str, client_config_id: str) -> dict:
@@ -167,6 +157,24 @@ def set_quota(native_path: str, quota_bytes: int, client_config_id: str, allocat
     logger.info(f"Updating quota for path {vast_path} to {quota_bytes / 10**12} TB")
     logger.debug(f"Quota match details: {quota_match[0]}")
     vc.update_quota_size(quota_match[0]["id"], quota_bytes)
+    write_back_quota(vast_path, client_config_id, allocation_pk)
+
+
+def write_back_quota(native_path: str, client_config_id: str, allocation_pk: int) -> None:
+    """Record the quota VAST now reports for the path on the allocation, as the nightly batch does. Asks
+    VAST directly: the cached listing (get_all_quotas) may predate the change.
+
+    Called once a quota update or share creation has done its work on VAST. A failure here is logged,
+    not raised: the work is done, and the next batch run records the quota.
+    """
+    vast_path = native_path.strip()
+    try:
+        quotas = get_vast_client(client_config_id).get_quotas(path=Path(vast_path))
+        if not quotas:
+            raise ValueError(f"no quota at {vast_path}")
+        record_reported_quota(Allocation.objects.get(pk=allocation_pk), quota_limit_bytes(quotas[0]))
+    except Exception as error:
+        logger.warning(f"Couldn't record the quota VAST reports for allocation {allocation_pk}: {error}")
 
 
 @records_share_creation_state
@@ -175,6 +183,7 @@ def create_share(
 ) -> None:
     """Task entry point: provision a share. The decorator records the outcome on the allocation."""
     provision_share(native_path, quota_bytes, client_config_id)
+    write_back_quota(native_path, client_config_id, allocation_pk)
 
 
 def provision_share(native_path: str, quota_bytes: int, client_config_id: str) -> None:
@@ -256,6 +265,7 @@ def create_smb_share(
     5 times, while the group isn't there yet or AD can't be reached (@reschedulable).
     """
     provision_smb_share(native_path, quota_bytes, group, client_config_id)
+    write_back_quota(native_path, client_config_id, allocation_pk)
 
 
 def provision_smb_share(native_path: str, quota_bytes: int, group: str, client_config_id: str) -> None:
