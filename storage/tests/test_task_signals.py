@@ -376,29 +376,16 @@ def record_share_creation(allocation, state, message=""):
     )
 
 
+@pytest.mark.parametrize(
+    "share_state",
+    [ProvisionStatus.SUCCESSFUL, ProvisionStatus.FAILED, None],
+    ids=["share made", "share creation failed", "no state recorded"],
+)
 @patch("storage.tasks.STORAGE_LOG_ONLY", False)
-def test_a_quota_update_records_no_share_for_an_allocation_whose_share_creation_failed(dispatchable):
-    """There's no share to update. Recorded rather than skipped: ticketing is waiting on the approved change
-    request's outcome, and files the failure as a child of that request's ticket. Once the share is
-    created, it gets the quota as it is then."""
-    record_share_creation(dispatchable, ProvisionStatus.FAILED)
-
-    with patch("storage.tasks.async_task") as queued, listening(quota_update_failed) as received:
-        tasks.set_storage_quota(dispatchable.pk)
-
-    queued.assert_not_called()
-    [sent] = received
-    assert sent["message"] == "no share" and sent["exception"] is None
-    state = dispatchable.allocationattribute_set.get(allocation_attribute_type__name=QUOTA_UPDATE_STATE_ATTRIBUTE_NAME)
-    assert state.value == ProvisionStatus.FAILED
-
-
-@pytest.mark.parametrize("share_state", [ProvisionStatus.SUCCESSFUL, None], ids=["share made", "no state recorded"])
-@patch("storage.tasks.STORAGE_LOG_ONLY", False)
-def test_a_quota_update_runs_for_an_allocation_with_a_share_or_no_recorded_state(
-    dispatchable, make_attribute_type, share_state
-):
-    """No recorded state: allocations from before the plugin recorded share creation have shares."""
+def test_a_quota_update_runs_whatever_share_creation_state_is_recorded(dispatchable, make_attribute_type, share_state):
+    """Whether the share exists is the storage system's to say, not the recorded state's: a share made by
+    hand after creation failed leaves `failed` behind. The backend's set_quota task looks the share up and
+    fails, recording why, when it isn't there."""
     make_attribute_type(QUOTA_UPDATE_TASK_ID_ATTRIBUTE_NAME)
     if share_state is not None:
         record_share_creation(dispatchable, share_state)

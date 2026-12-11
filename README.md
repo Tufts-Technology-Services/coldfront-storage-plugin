@@ -177,9 +177,9 @@ and no share is made.
 
 Nothing retries it. Setting the quota afterwards doesn't create the share, whichever way it's set:
 adding the attribute sends no signal, and approving a change request starts a quota update, which
-records `failed` with the message `no share` for an allocation whose share creation failed (ticketing
-then files it against the change request). So once the quota is set, an admin creates the share by
-hand, which uses the quota as it is then:
+fails when the storage system has no share at the allocation's path (ticketing then files it against
+the change request). So once the quota is set, an admin creates the share by hand, which uses the quota
+as it is then:
 
 ```bash
 uv run coldfront shell -c "from storage.tasks import create_share; create_share(<allocation pk>)"
@@ -370,7 +370,7 @@ this one:
 own). `message` is the reason recorded in the message attribute, and `exception` is the exception
 the task raised, the `ValueError` a dispatch task records for `missing information` (no path, say)
 or `invalid quota` (one that isn't a number, such as `1 TB`), or `None` for a failure recorded
-without one (`no quota`, `no share`, no task or client configured).
+without one (`no quota`, no task or client configured).
 
 The signals are sent by `set_share_creation_state()` and `set_quota_update_state()`, the functions
 that record the state, so every path that records an outcome sends one: the decorated tasks, and
