@@ -144,11 +144,20 @@ def record_reported_quota(allocation, quota_bytes: int) -> None:
     plugin's units, and the report date. What the nightly quota batch writes, and a quota update writes
     back."""
     update_allocation_attribute_value(allocation, QUOTA_IN_BYTES_ATTRIBUTE_NAME, quota_bytes)
-    update_allocation_attribute_value(
-        allocation, QUOTA_ATTRIBUTE_NAME, round(bytes_to_units(quota_bytes, STORAGE_PLUGIN_STORAGE_UNITS), 2)
-    )
+    quota = round(bytes_to_units(quota_bytes, STORAGE_PLUGIN_STORAGE_UNITS), 2)
+    if not _same_number(allocation.get_attribute(QUOTA_ATTRIBUTE_NAME, expand=False, typed=False), quota):
+        update_allocation_attribute_value(allocation, QUOTA_ATTRIBUTE_NAME, quota)
     # local time, as the batch has always written it: the storage systems give no time of their own
     update_allocation_attribute_value(allocation, QUOTA_REPORT_DATE_ATTRIBUTE_NAME, datetime.now().isoformat())
+
+
+def _same_number(stored, number: float) -> bool:
+    """Whether a stored attribute value is `number`, compared as numbers: "16" from a change request and
+    16.0 from the storage system are the same quota, and rewriting one as the other adds a history row."""
+    try:
+        return float(stored) == number
+    except (TypeError, ValueError):
+        return False
 
 
 def set_share_creation_state(

@@ -36,16 +36,18 @@ def set_quota(native_path: str, quota_bytes: int, client_config_id: str, allocat
     else:
         logger.info(f"Setting quota for path {truenas_path} to {quota_bytes / 10**12} TB")
         tc.update_quota(truenas_path, quota_bytes)
-    write_back_quota(tc, truenas_path, allocation_pk)
+    write_back_quota(truenas_path, client_config_id, allocation_pk)
 
 
-def write_back_quota(tc, truenas_path: str, allocation_pk: int) -> None:
+def write_back_quota(native_path: str, client_config_id: str, allocation_pk: int) -> None:
     """Record the quota TrueNAS now reports for the dataset on the allocation, as the nightly batch does.
 
-    A failure here is logged, not raised: the quota is set, and the next batch run records it.
+    Called once a quota update or share creation has done its work on TrueNAS. A failure here is logged,
+    not raised: the work is done, and the next batch run records the quota.
     """
+    truenas_path = native_path.strip()
     try:
-        dataset = tc.get_dataset_info(truenas_path)
+        dataset = get_truenas_client(client_config_id).get_dataset_info(truenas_path)
         if not dataset:
             raise ValueError(f"no dataset at {truenas_path}")
         record_reported_quota(Allocation.objects.get(pk=allocation_pk), dataset["quota"])
@@ -95,6 +97,7 @@ def create_share(
 ) -> None:
     """Task entry point: provision a share. The decorator records the outcome on the allocation."""
     provision_share(native_path, quota_bytes, owner, group, client_config_id)
+    write_back_quota(native_path, client_config_id, allocation_pk)
 
 
 def provision_share(native_path: str, quota_bytes: int, owner: str, group: str, client_config_id: str) -> None:
@@ -149,6 +152,7 @@ def create_share_wait_for_group(
     """Task entry point: create_share, but waiting for the group to reach AD (@reschedulable)."""
     # the action, not the create_share task: nesting the tasks would nest their state handling
     provision_share(native_path, quota_bytes, owner, group, client_config_id)
+    write_back_quota(native_path, client_config_id, allocation_pk)
 
 
 def get_truenas_client(client_config_id):

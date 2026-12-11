@@ -10,7 +10,8 @@ The Storage Plugin provides an interface for managing storage within the ColdFro
   system and records it as the quota batch does (`reported_quota_bytes`, `Storage Quota (TB)`,
   `quota_report_date`), so the allocation shows it straight away. A failed read-back is logged and left
   to the next batch run. On TrueNAS, a quota that's already in place counts as set, so a re-run succeeds.
-* create_share_task: Create storage for an allocation
+* create_share_task: Create storage for an allocation. Once the share is made it reads the quota back and
+  records it, as set_quota_task does.
 
 ## Implemented Clients
 * VAST: https://vastdata.com/

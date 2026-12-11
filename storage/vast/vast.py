@@ -157,17 +157,19 @@ def set_quota(native_path: str, quota_bytes: int, client_config_id: str, allocat
     logger.info(f"Updating quota for path {vast_path} to {quota_bytes / 10**12} TB")
     logger.debug(f"Quota match details: {quota_match[0]}")
     vc.update_quota_size(quota_match[0]["id"], quota_bytes)
-    write_back_quota(vc, vast_path, allocation_pk)
+    write_back_quota(vast_path, client_config_id, allocation_pk)
 
 
-def write_back_quota(vc, vast_path: str, allocation_pk: int) -> None:
+def write_back_quota(native_path: str, client_config_id: str, allocation_pk: int) -> None:
     """Record the quota VAST now reports for the path on the allocation, as the nightly batch does. Asks
-    VAST directly: the cached listing (get_all_quotas) holds the quota from before the update.
+    VAST directly: the cached listing (get_all_quotas) may predate the change.
 
-    A failure here is logged, not raised: the quota is set, and the next batch run records it.
+    Called once a quota update or share creation has done its work on VAST. A failure here is logged,
+    not raised: the work is done, and the next batch run records the quota.
     """
+    vast_path = native_path.strip()
     try:
-        quotas = vc.get_quotas(path=Path(vast_path))
+        quotas = get_vast_client(client_config_id).get_quotas(path=Path(vast_path))
         if not quotas:
             raise ValueError(f"no quota at {vast_path}")
         record_reported_quota(Allocation.objects.get(pk=allocation_pk), quota_limit_bytes(quotas[0]))
@@ -181,6 +183,7 @@ def create_share(
 ) -> None:
     """Task entry point: provision a share. The decorator records the outcome on the allocation."""
     provision_share(native_path, quota_bytes, client_config_id)
+    write_back_quota(native_path, client_config_id, allocation_pk)
 
 
 def provision_share(native_path: str, quota_bytes: int, client_config_id: str) -> None:
@@ -262,6 +265,7 @@ def create_smb_share(
     5 times, while the group isn't there yet or AD can't be reached (@reschedulable).
     """
     provision_smb_share(native_path, quota_bytes, group, client_config_id)
+    write_back_quota(native_path, client_config_id, allocation_pk)
 
 
 def provision_smb_share(native_path: str, quota_bytes: int, group: str, client_config_id: str) -> None:
