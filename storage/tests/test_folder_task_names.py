@@ -24,8 +24,10 @@ NOT_VISIBLE = ClusterDirectoryNotVisibleError("Directory /cluster/tufts/desjardi
 
 
 @pytest.fixture
-def lab_allocation(storage_resource, make_allocation):
-    return make_allocation(storage_resource, attributes={CLUSTER_PATH_ATTRIBUTE_NAME: "/cluster/tufts/desjardinslab"})
+def lab_allocation(storage_resource, make_allocation, project):
+    return make_allocation(
+        project, storage_resource, attributes={CLUSTER_PATH_ATTRIBUTE_NAME: "/cluster/tufts/desjardinslab"}
+    )
 
 
 def test_the_name_is_the_structure_type_and_the_directory(lab_allocation):
@@ -33,24 +35,24 @@ def test_the_name_is_the_structure_type_and_the_directory(lab_allocation):
     assert folder_task_name(lab_allocation.pk, "hpc_course") == "create_folders_hpc_course_desjardinslab"
 
 
-def test_stray_spaces_and_a_trailing_slash_dont_change_the_name(storage_resource, make_allocation):
+def test_stray_spaces_and_a_trailing_slash_dont_change_the_name(storage_resource, make_allocation, project):
     allocation = make_allocation(
-        storage_resource, attributes={CLUSTER_PATH_ATTRIBUTE_NAME: " /cluster/tufts/lab01/ \n"}
+        project, storage_resource, attributes={CLUSTER_PATH_ATTRIBUTE_NAME: " /cluster/tufts/lab01/ \n"}
     )
 
     assert folder_task_name(allocation.pk, "hpc_project") == "create_folders_hpc_project_lab01"
 
 
-def test_an_allocation_without_a_cluster_path_is_named_by_its_pk(storage_resource, make_allocation):
+def test_an_allocation_without_a_cluster_path_is_named_by_its_pk(storage_resource, make_allocation, project):
     """create_folders fails on such an allocation, but the run that fails still needs a name."""
-    allocation = make_allocation(storage_resource)
+    allocation = make_allocation(project, storage_resource)
 
     assert folder_task_name(allocation.pk, "hpc_project") == f"create_folders_hpc_project_allocation_{allocation.pk}"
 
 
-def test_the_name_fits_in_what_django_q_stores(storage_resource, make_allocation):
+def test_the_name_fits_in_what_django_q_stores(storage_resource, make_allocation, project):
     allocation = make_allocation(
-        storage_resource, attributes={CLUSTER_PATH_ATTRIBUTE_NAME: "/cluster/tufts/" + "x" * 200}
+        project, storage_resource, attributes={CLUSTER_PATH_ATTRIBUTE_NAME: "/cluster/tufts/" + "x" * 200}
     )
 
     assert len(folder_task_name(allocation.pk, "hpc_course")) == Task._meta.get_field("name").max_length

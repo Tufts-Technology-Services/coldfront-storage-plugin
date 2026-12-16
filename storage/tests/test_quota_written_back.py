@@ -22,11 +22,12 @@ TB = 10**12
 
 
 @pytest.fixture
-def allocation(storage_resource, make_allocation, make_attribute_type):
-    make_attribute_type(QUOTA_UPDATE_STATE_ATTRIBUTE_NAME)
-    make_attribute_type(QUOTA_IN_BYTES_ATTRIBUTE_NAME)
-    make_attribute_type(QUOTA_REPORT_DATE_ATTRIBUTE_NAME)
+def allocation(storage_resource, make_allocation, make_allocation_attribute_type, project):
+    make_allocation_attribute_type(QUOTA_UPDATE_STATE_ATTRIBUTE_NAME)
+    make_allocation_attribute_type(QUOTA_IN_BYTES_ATTRIBUTE_NAME)
+    make_allocation_attribute_type(QUOTA_REPORT_DATE_ATTRIBUTE_NAME)
     return make_allocation(
+        project,
         storage_resource,
         attributes={QUOTA_ATTRIBUTE_NAME: "10", QUOTA_IN_BYTES_ATTRIBUTE_NAME: str(10 * TB)},
     )

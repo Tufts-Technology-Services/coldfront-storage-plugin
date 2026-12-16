@@ -36,8 +36,9 @@ def activate(allocation, username, status="Active"):
 
 
 @pytest.fixture
-def lab_allocation(storage_resource, make_allocation):
+def lab_allocation(storage_resource, make_allocation, project):
     return make_allocation(
+        project,
         storage_resource,
         attributes={
             CLUSTER_PATH_ATTRIBUTE_NAME: LAB_DIR,
@@ -69,8 +70,10 @@ def test_activating_a_member_queues_just_their_folder(mock_async, lab_allocation
 
 
 @patch("storage.tasks.async_task")
-def test_an_allocation_without_directory_creation_queues_nothing(mock_async, storage_resource, make_allocation):
-    allocation = make_allocation(storage_resource, attributes={CLUSTER_PATH_ATTRIBUTE_NAME: LAB_DIR})
+def test_an_allocation_without_directory_creation_queues_nothing(
+    mock_async, storage_resource, make_allocation, project
+):
+    allocation = make_allocation(project, storage_resource, attributes={CLUSTER_PATH_ATTRIBUTE_NAME: LAB_DIR})
     member = activate(allocation, "student01")
 
     allocation_activate_user.send(sender=None, allocation_user_pk=member.pk)

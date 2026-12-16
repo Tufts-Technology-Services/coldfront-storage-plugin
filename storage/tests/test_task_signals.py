@@ -35,14 +35,14 @@ ALL_SIGNALS = (share_creation_successful, share_creation_failed, quota_update_su
 
 
 @pytest.fixture
-def state_attribute_types(make_attribute_type):
+def state_attribute_types(make_allocation_attribute_type):
     for name in (SHARE_CREATION_STATE_ATTRIBUTE_NAME, QUOTA_UPDATE_STATE_ATTRIBUTE_NAME):
-        make_attribute_type(name)
+        make_allocation_attribute_type(name)
 
 
 @pytest.fixture
-def allocation(storage_resource, make_allocation, state_attribute_types):
-    return make_allocation(storage_resource)
+def allocation(storage_resource, make_allocation, state_attribute_types, project):
+    return make_allocation(project, storage_resource)
 
 
 @contextmanager
@@ -261,9 +261,11 @@ def test_the_channels_do_not_cross(allocation):
 
 
 @pytest.fixture
-def dispatchable(storage_resource, make_allocation, state_attribute_types):
+def dispatchable(storage_resource, make_allocation, state_attribute_types, project):
     """An allocation with what the dispatch tasks read, and a handler with both tasks configured."""
-    allocation = make_allocation(storage_resource, attributes={QUOTA_ATTRIBUTE_NAME: "10", "vast_path": "/projects/p"})
+    allocation = make_allocation(
+        project, storage_resource, attributes={QUOTA_ATTRIBUTE_NAME: "10", "vast_path": "/projects/p"}
+    )
     # different clients for the two jobs, so a test can tell which one a task was handed
     handler = SimpleNamespace(
         create_share_task="storage.vast.create_share",
@@ -280,9 +282,9 @@ def dispatchable(storage_resource, make_allocation, state_attribute_types):
 
 
 @patch("storage.tasks.STORAGE_LOG_ONLY", False)  # it defaults to on, which returns before queueing
-def test_create_share_hands_the_share_task_the_share_client(dispatchable, make_attribute_type):
+def test_create_share_hands_the_share_task_the_share_client(dispatchable, make_allocation_attribute_type):
     """Not the quota client: the share is created through the client its handler names for creation."""
-    make_attribute_type(SHARE_CREATION_TASK_ID_ATTRIBUTE_NAME)
+    make_allocation_attribute_type(SHARE_CREATION_TASK_ID_ATTRIBUTE_NAME)
 
     with patch("storage.tasks.async_task", return_value="task-1") as queued:
         tasks.create_share(dispatchable.pk)
@@ -382,11 +384,13 @@ def record_share_creation(allocation, state, message=""):
     ids=["share made", "share creation failed", "no state recorded"],
 )
 @patch("storage.tasks.STORAGE_LOG_ONLY", False)
-def test_a_quota_update_runs_whatever_share_creation_state_is_recorded(dispatchable, make_attribute_type, share_state):
+def test_a_quota_update_runs_whatever_share_creation_state_is_recorded(
+    dispatchable, make_allocation_attribute_type, share_state
+):
     """Whether the share exists is the storage system's to say, not the recorded state's: a share made by
     hand after creation failed leaves `failed` behind. The backend's set_quota task looks the share up and
     fails, recording why, when it isn't there."""
-    make_attribute_type(QUOTA_UPDATE_TASK_ID_ATTRIBUTE_NAME)
+    make_allocation_attribute_type(QUOTA_UPDATE_TASK_ID_ATTRIBUTE_NAME)
     if share_state is not None:
         record_share_creation(dispatchable, share_state)
 

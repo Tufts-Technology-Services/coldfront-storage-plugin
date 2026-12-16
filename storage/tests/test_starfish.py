@@ -73,9 +73,9 @@ def test_get_starfish_usage_data_by_volume_is_cached(mock_get_client_config):
 
 
 @pytest.fixture
-def usage_match_attribute_type(make_attribute_type):
+def usage_match_attribute_type(make_allocation_attribute_type):
     """get_storage_usage_batch stamps this attribute, which must already exist."""
-    return make_attribute_type(USAGE_MATCH_ATTRIBUTE_NAME)
+    return make_allocation_attribute_type(USAGE_MATCH_ATTRIBUTE_NAME)
 
 
 @patch("storage.starfish.update_allocation_usage")
@@ -88,12 +88,13 @@ def test_get_storage_usage_batch_updates_matching_allocations(
     storage_resource,
     make_allocation,
     usage_match_attribute_type,
+    project,
 ):
     mock_get_client_config.return_value = {"native_path_attribute_name": PATH_ATTRIBUTE_NAME}
     mock_get_volume_data.return_value = [{"vol_path": "vol1:/good", "logical_size": 123, "sync": 1700000000}]
 
-    matched = make_allocation(storage_resource, attributes={PATH_ATTRIBUTE_NAME: "vol1:/good"})
-    unmatched = make_allocation(storage_resource, attributes={PATH_ATTRIBUTE_NAME: "vol1:/absent"})
+    matched = make_allocation(project, storage_resource, attributes={PATH_ATTRIBUTE_NAME: "vol1:/good"})
+    unmatched = make_allocation(project, storage_resource, attributes={PATH_ATTRIBUTE_NAME: "vol1:/absent"})
 
     assert starfish.get_storage_usage_batch(storage_resource.pk, "hpc") == {
         "message": "successful:updated 1, unmatched 1"
@@ -119,11 +120,12 @@ def test_get_storage_usage_batch_stamps_no_for_an_empty_volume_name(
     storage_resource,
     make_allocation,
     usage_match_attribute_type,
+    project,
 ):
     mock_get_client_config.return_value = {"native_path_attribute_name": PATH_ATTRIBUTE_NAME}
     mock_get_volume_data.return_value = []
 
-    invalid = make_allocation(storage_resource, attributes={PATH_ATTRIBUTE_NAME: ":/no/volume"})
+    invalid = make_allocation(project, storage_resource, attributes={PATH_ATTRIBUTE_NAME: ":/no/volume"})
 
     assert starfish.get_storage_usage_batch(storage_resource.pk, "hpc") == {"message": "successful:skipped 1"}
 
@@ -141,15 +143,16 @@ def test_get_storage_usage_batch_stamps_every_malformed_path(
     storage_resource,
     make_allocation,
     usage_match_attribute_type,
+    project,
 ):
     """Every way a path can be malformed must produce a verdict, including a path with no ':'."""
     mock_get_client_config.return_value = {"native_path_attribute_name": PATH_ATTRIBUTE_NAME}
     mock_get_volume_data.return_value = []
 
-    colonless = make_allocation(storage_resource, attributes={PATH_ATTRIBUTE_NAME: "no-colon"})
-    empty_volume = make_allocation(storage_resource, attributes={PATH_ATTRIBUTE_NAME: ":/no/volume"})
-    empty_subfolder = make_allocation(storage_resource, attributes={PATH_ATTRIBUTE_NAME: "vol1:"})
-    missing_attribute = make_allocation(storage_resource)
+    colonless = make_allocation(project, storage_resource, attributes={PATH_ATTRIBUTE_NAME: "no-colon"})
+    empty_volume = make_allocation(project, storage_resource, attributes={PATH_ATTRIBUTE_NAME: ":/no/volume"})
+    empty_subfolder = make_allocation(project, storage_resource, attributes={PATH_ATTRIBUTE_NAME: "vol1:"})
+    missing_attribute = make_allocation(project, storage_resource)
 
     assert starfish.get_storage_usage_batch(storage_resource.pk, "hpc") == {"message": "successful:skipped 4"}
 
@@ -170,6 +173,7 @@ def test_get_storage_usage_batch_does_not_query_bogus_volumes(
     storage_resource,
     make_allocation,
     usage_match_attribute_type,
+    project,
 ):
     """Volume names are harvested only from paths that validated, so Starfish is never asked
     about a volume invented from a malformed value."""
@@ -177,9 +181,9 @@ def test_get_storage_usage_batch_does_not_query_bogus_volumes(
     # a match for the good path, so the run isn't failed for having nothing matched
     mock_get_volume_data.return_value = [{"vol_path": "vol1:/good", "logical_size": 1, "sync": 1700000000}]
 
-    make_allocation(storage_resource, attributes={PATH_ATTRIBUTE_NAME: "vol1:/good"})
-    make_allocation(storage_resource, attributes={PATH_ATTRIBUTE_NAME: "no-colon"})
-    make_allocation(storage_resource, attributes={PATH_ATTRIBUTE_NAME: ":/no/volume"})
+    make_allocation(project, storage_resource, attributes={PATH_ATTRIBUTE_NAME: "vol1:/good"})
+    make_allocation(project, storage_resource, attributes={PATH_ATTRIBUTE_NAME: "no-colon"})
+    make_allocation(project, storage_resource, attributes={PATH_ATTRIBUTE_NAME: ":/no/volume"})
 
     starfish.get_storage_usage_batch(storage_resource.pk, "hpc")
 

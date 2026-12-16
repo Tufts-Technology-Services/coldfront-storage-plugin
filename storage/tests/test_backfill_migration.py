@@ -71,8 +71,8 @@ def test_frozen_statuses_still_match_the_enum():
 
 
 @pytest.fixture
-def state_type(make_attribute_type):
-    return make_attribute_type(SHARE_CREATION_STATE_ATTRIBUTE_NAME)
+def state_type(make_allocation_attribute_type):
+    return make_allocation_attribute_type(SHARE_CREATION_STATE_ATTRIBUTE_NAME)
 
 
 @pytest.fixture
@@ -86,9 +86,9 @@ def run_backfill():
 
 
 @pytest.fixture
-def allocation_with_state(storage_resource, make_allocation, state_type):
+def allocation_with_state(storage_resource, make_allocation, state_type, project):
     def make(value):
-        allocation = make_allocation(storage_resource)
+        allocation = make_allocation(project, storage_resource)
         AllocationAttribute.objects.create(allocation=allocation, allocation_attribute_type=state_type, value=value)
         return allocation
 
@@ -139,10 +139,12 @@ def test_backfill_leaves_unrecognised_values_untouched(allocation_with_state, ru
     assert message_of(allocation) is None
 
 
-def test_backfill_does_not_clear_a_message_the_tasks_wrote(allocation_with_state, run_backfill, make_attribute_type):
+def test_backfill_does_not_clear_a_message_the_tasks_wrote(
+    allocation_with_state, run_backfill, make_allocation_attribute_type
+):
     """A row already in the new format keeps its reason."""
     allocation = allocation_with_state(str(ProvisionStatus.FAILED))
-    message_type = make_attribute_type(SHARE_CREATION_MESSAGE_ATTRIBUTE_NAME)
+    message_type = make_allocation_attribute_type(SHARE_CREATION_MESSAGE_ATTRIBUTE_NAME)
     AllocationAttribute.objects.create(
         allocation=allocation, allocation_attribute_type=message_type, value="VAST exploded"
     )
@@ -184,9 +186,11 @@ def test_backfill_truncates_a_reason_that_would_not_fit(allocation_with_state, r
     assert len(message_of(allocation)) == 128
 
 
-def test_backfill_covers_quota_update_as_well(storage_resource, make_allocation, run_backfill, make_attribute_type):
-    quota_state_type = make_attribute_type(QUOTA_UPDATE_STATE_ATTRIBUTE_NAME)
-    allocation = make_allocation(storage_resource)
+def test_backfill_covers_quota_update_as_well(
+    storage_resource, make_allocation, run_backfill, make_allocation_attribute_type, project
+):
+    quota_state_type = make_allocation_attribute_type(QUOTA_UPDATE_STATE_ATTRIBUTE_NAME)
+    allocation = make_allocation(project, storage_resource)
     AllocationAttribute.objects.create(
         allocation=allocation,
         allocation_attribute_type=quota_state_type,

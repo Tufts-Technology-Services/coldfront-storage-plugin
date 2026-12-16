@@ -26,7 +26,7 @@ from storage.vast import vast
 
 
 @pytest.fixture(autouse=True)
-def attribute_types(make_attribute_type):
+def attribute_types(make_allocation_attribute_type):
     for name in (
         SHARE_CREATION_STATE_ATTRIBUTE_NAME,
         SHARE_CREATION_MESSAGE_ATTRIBUTE_NAME,
@@ -34,7 +34,7 @@ def attribute_types(make_attribute_type):
         QUOTA_UPDATE_STATE_ATTRIBUTE_NAME,
         QUOTA_UPDATE_TASK_ID_ATTRIBUTE_NAME,
     ):
-        make_attribute_type(name)
+        make_allocation_attribute_type(name)
 
 
 @pytest.fixture
@@ -44,7 +44,7 @@ def group():
 
 
 @pytest.fixture
-def allocation_at(storage_resource, make_allocation, group):
+def allocation_at(storage_resource, make_allocation, group, project):
     """An allocation with a quota and the given VAST path, whose resource has share and quota tasks."""
     handler = SimpleNamespace(
         create_share_task="storage.vast.create_share",
@@ -58,7 +58,9 @@ def allocation_at(storage_resource, make_allocation, group):
         patch("storage.tasks.get_allocation_group", side_effect=lambda allocation: group.name),
         patch("storage.tasks.STORAGE_LOG_ONLY", False),
     ):
-        yield lambda path: make_allocation(storage_resource, attributes={QUOTA_ATTRIBUTE_NAME: "10", "vast_path": path})
+        yield lambda path: make_allocation(
+            project, storage_resource, attributes={QUOTA_ATTRIBUTE_NAME: "10", "vast_path": path}
+        )
 
 
 @pytest.fixture

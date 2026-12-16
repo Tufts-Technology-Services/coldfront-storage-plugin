@@ -23,16 +23,18 @@ COURSE_DIR = "/cluster/tufts/c27sp1bio0196"
 
 
 @pytest.fixture
-def course_allocation(storage_resource, make_allocation, make_project_attribute):
-    make_project_attribute(GROUP_ATTRIBUTE_NAME, "c27sp1bio0196")
+def course_allocation(storage_resource, make_allocation, make_project_attribute, project):
+    make_project_attribute(project, GROUP_ATTRIBUTE_NAME, "c27sp1bio0196")
     return make_allocation(
-        storage_resource, attributes={CLUSTER_PATH_ATTRIBUTE_NAME: COURSE_DIR, "directory_creation": "hpc_course"}
+        project,
+        storage_resource,
+        attributes={CLUSTER_PATH_ATTRIBUTE_NAME: COURSE_DIR, "directory_creation": "hpc_course"},
     )
 
 
 @pytest.fixture
-def with_admin_group(make_project_attribute):
-    make_project_attribute(ADMIN_GROUP_ATTRIBUTE_NAME, "bio0196instructors")
+def with_admin_group(make_project_attribute, project):
+    make_project_attribute(project, ADMIN_GROUP_ATTRIBUTE_NAME, "bio0196instructors")
 
 
 @pytest.fixture
@@ -61,8 +63,8 @@ def test_without_the_attribute_it_is_the_group_followed_by_admin(course_allocati
     assert get_allocation_admin_group(course_allocation) == "c27sp1bio0196admin"
 
 
-def test_without_a_group_there_is_no_admin_group(storage_resource, make_allocation):
-    allocation = make_allocation(storage_resource)
+def test_without_a_group_there_is_no_admin_group(storage_resource, make_allocation, project):
+    allocation = make_allocation(project, storage_resource)
 
     assert get_allocation_admin_group(allocation) is None
 

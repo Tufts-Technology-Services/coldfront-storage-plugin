@@ -28,13 +28,13 @@ from storage.vast import vast
 
 
 @pytest.fixture
-def share_state_attribute_type(make_attribute_type):
-    return make_attribute_type(SHARE_CREATION_STATE_ATTRIBUTE_NAME)
+def share_state_attribute_type(make_allocation_attribute_type):
+    return make_allocation_attribute_type(SHARE_CREATION_STATE_ATTRIBUTE_NAME)
 
 
 @pytest.fixture
-def allocation(storage_resource, make_allocation, share_state_attribute_type):
-    return make_allocation(storage_resource)
+def allocation(storage_resource, make_allocation, share_state_attribute_type, project):
+    return make_allocation(project, storage_resource)
 
 
 # --- what the decorator guarantees -------------------------------------------------------
@@ -204,8 +204,8 @@ def test_truenas_wait_for_group_does_not_nest_state_handling(mock_provision, all
 
 
 @pytest.fixture
-def quota_state_attribute_type(make_attribute_type):
-    return make_attribute_type(QUOTA_UPDATE_STATE_ATTRIBUTE_NAME)
+def quota_state_attribute_type(make_allocation_attribute_type):
+    return make_allocation_attribute_type(QUOTA_UPDATE_STATE_ATTRIBUTE_NAME)
 
 
 @pytest.fixture

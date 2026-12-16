@@ -109,8 +109,9 @@ def set_storage_path_private(is_private):
 
 
 @pytest.fixture
-def vast_allocation(make_allocation, make_storage_resource):
+def vast_allocation(make_allocation, make_storage_resource, project):
     allocation = make_allocation(
+        project,
         make_storage_resource("Tier 3 Storage", "hpc"),
         attributes={
             "vast_path": VAST_PATH,
@@ -124,8 +125,9 @@ def vast_allocation(make_allocation, make_storage_resource):
 
 
 @pytest.fixture
-def truenas_allocation(make_allocation, make_storage_resource):
+def truenas_allocation(make_allocation, make_storage_resource, project):
     allocation = make_allocation(
+        project,
         make_storage_resource("Tier 2 Storage", "truenas"),
         attributes={
             "truenas_path": "tank/projects/ocean",
@@ -198,16 +200,17 @@ def test_it_has_no_items(vast_allocation):
 # which allocations it serves
 
 
-def test_an_allocation_with_no_storage_handler_is_not_found(vast, make_allocation, make_storage_resource):
-    allocation = make_allocation(make_storage_resource("Cluster", None))
+def test_an_allocation_with_no_storage_handler_is_not_found(vast, make_allocation, make_storage_resource, project):
+    allocation = make_allocation(project, make_storage_resource("Cluster", None))
 
     with pytest.raises(ExtensionNotFound):
         ask(allocation)
     assert vast.calls == []
 
 
-def test_the_resource_with_a_handler_is_the_one_used(vast, make_allocation, make_storage_resource):
+def test_the_resource_with_a_handler_is_the_one_used(vast, make_allocation, make_storage_resource, project):
     allocation = make_allocation(
+        project,
         make_storage_resource("Cluster", None),
         make_storage_resource("Tier 3 Storage", "hpc"),
         attributes={"vast_path": VAST_PATH},
@@ -217,8 +220,12 @@ def test_the_resource_with_a_handler_is_the_one_used(vast, make_allocation, make
 
 
 @pytest.mark.parametrize("client_key", ["untyped", "nowhere", ""])
-def test_a_client_without_a_known_type_is_unavailable(vast, make_allocation, make_storage_resource, client_key):
-    allocation = make_allocation(make_storage_resource("Odd Storage", client_key), attributes={"vast_path": VAST_PATH})
+def test_a_client_without_a_known_type_is_unavailable(
+    vast, make_allocation, make_storage_resource, client_key, project
+):
+    allocation = make_allocation(
+        project, make_storage_resource("Odd Storage", client_key), attributes={"vast_path": VAST_PATH}
+    )
 
     with pytest.raises(ExtensionUnavailable) as raised:
         ask(allocation)
@@ -245,8 +252,10 @@ def make_storage_path_private():
     set_storage_path_private(True)
 
 
-def test_no_storage_path_is_null(vast, make_allocation, make_storage_resource):
-    allocation = make_allocation(make_storage_resource("Tier 3 Storage", "hpc"), attributes={"vast_path": VAST_PATH})
+def test_no_storage_path_is_null(vast, make_allocation, make_storage_resource, project):
+    allocation = make_allocation(
+        project, make_storage_resource("Tier 3 Storage", "hpc"), attributes={"vast_path": VAST_PATH}
+    )
 
     assert ask(allocation)["path"] is None
 
@@ -332,8 +341,10 @@ def test_answers_are_cached_for_a_while(vast, vast_allocation):
     assert second["measured_at"] == first["measured_at"]
 
 
-def test_no_stored_usage_is_null(vast, make_allocation, make_storage_resource):
-    allocation = make_allocation(make_storage_resource("Tier 3 Storage", "hpc"), attributes={"vast_path": VAST_PATH})
+def test_no_stored_usage_is_null(vast, make_allocation, make_storage_resource, project):
+    allocation = make_allocation(
+        project, make_storage_resource("Tier 3 Storage", "hpc"), attributes={"vast_path": VAST_PATH}
+    )
 
     answer = ask(allocation)
 
@@ -347,8 +358,8 @@ def test_no_quota_at_the_path_is_not_found(vast, vast_allocation):
         ask(vast_allocation)
 
 
-def test_no_path_attribute_is_not_found_and_asks_nothing(vast, make_allocation, make_storage_resource):
-    allocation = make_allocation(make_storage_resource("Tier 3 Storage", "hpc"))
+def test_no_path_attribute_is_not_found_and_asks_nothing(vast, make_allocation, make_storage_resource, project):
+    allocation = make_allocation(project, make_storage_resource("Tier 3 Storage", "hpc"))
 
     with pytest.raises(ExtensionNotFound):
         ask(allocation)
@@ -405,9 +416,10 @@ def test_a_truenas_allocation_answers_with_the_stored_values(vast, truenas_alloc
     assert vast.calls == []
 
 
-def test_a_stored_limit_of_0_is_no_limit(clients, make_allocation, make_storage_resource):
+def test_a_stored_limit_of_0_is_no_limit(clients, make_allocation, make_storage_resource, project):
     """TrueNAS (ZFS) records no quota as 0."""
     allocation = make_allocation(
+        project,
         make_storage_resource("Tier 2 Storage", "truenas"),
         attributes={"reported_quota_bytes": "0", "reported_usage_bytes": "5"},
     )
@@ -423,8 +435,9 @@ def test_truenas_answers_even_with_storage_lookups_off(vast, truenas_allocation,
     assert ask(truenas_allocation)["used_bytes"] == 1100 * 10**9
 
 
-def test_missing_or_unreadable_stored_values_are_null(clients, make_allocation, make_storage_resource):
+def test_missing_or_unreadable_stored_values_are_null(clients, make_allocation, make_storage_resource, project):
     allocation = make_allocation(
+        project,
         make_storage_resource("Tier 2 Storage", "truenas"),
         attributes={"reported_quota_bytes": "lots", "quota_report_date": "yesterday"},
     )
@@ -435,8 +448,9 @@ def test_missing_or_unreadable_stored_values_are_null(clients, make_allocation, 
     assert [answer[field] for field in fields] == [None] * len(fields)
 
 
-def test_a_stored_date_with_a_zone_keeps_it(clients, make_allocation, make_storage_resource):
+def test_a_stored_date_with_a_zone_keeps_it(clients, make_allocation, make_storage_resource, project):
     allocation = make_allocation(
+        project,
         make_storage_resource("Tier 2 Storage", "truenas"),
         attributes={"usage_report_date": "2026-11-03T08:00:00+00:00", "reported_usage_bytes": "5.0"},
     )

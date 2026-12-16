@@ -26,8 +26,10 @@ class BillingAllocationChangeView(allocation_views.AllocationChangeView):
 
 
 @pytest.fixture
-def quota_allocation(storage_resource, make_allocation):
-    return make_allocation(storage_resource, attributes={QUOTA_ATTRIBUTE_NAME: "10", "Storage Path": "/projects/p"})
+def quota_allocation(storage_resource, make_allocation, project):
+    return make_allocation(
+        project, storage_resource, attributes={QUOTA_ATTRIBUTE_NAME: "10", "Storage Path": "/projects/p"}
+    )
 
 
 def quota_attribute(allocation):
@@ -129,8 +131,8 @@ def test_posting_a_new_quota_on_the_edit_page_changes_nothing_but_other_attribut
 # -- A change request is stamped with who asked -----------------------------------------------------
 
 
-def test_a_change_request_through_billings_page_is_stamped(storage_resource, make_allocation):
-    allocation = make_allocation(storage_resource)
+def test_a_change_request_through_billings_page_is_stamped(storage_resource, make_allocation, project):
+    allocation = make_allocation(project, storage_resource)
 
     with acting_as("pi01"):
         allocation_change_created.send(sender=BillingAllocationChangeView, allocation_pk=allocation.pk)
@@ -138,8 +140,8 @@ def test_a_change_request_through_billings_page_is_stamped(storage_resource, mak
     assert has_stamp(allocation, "quota_requester")
 
 
-def test_a_change_request_from_elsewhere_is_not_stamped(storage_resource, make_allocation):
-    allocation = make_allocation(storage_resource)
+def test_a_change_request_from_elsewhere_is_not_stamped(storage_resource, make_allocation, project):
+    allocation = make_allocation(project, storage_resource)
 
     with acting_as("pi01"):
         allocation_change_created.send(sender=None, allocation_pk=allocation.pk)

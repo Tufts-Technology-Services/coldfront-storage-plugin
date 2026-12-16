@@ -59,8 +59,8 @@ def test_anonymous_request_is_not_served(db):
     assert StorageAllocationExportView.as_view()(request).status_code == 302
 
 
-def test_response_is_a_csv_attachment(client, superuser, storage_resource, make_allocation):
-    make_allocation(storage_resource)
+def test_response_is_a_csv_attachment(client, superuser, storage_resource, make_allocation, project):
+    make_allocation(project, storage_resource)
     client.force_login(superuser)
     response = client.get(EXPORT_URL)
 
@@ -69,35 +69,35 @@ def test_response_is_a_csv_attachment(client, superuser, storage_resource, make_
     assert response["Content-Disposition"].startswith('attachment; filename="storage_allocations_')
 
 
-def test_only_storage_allocations_are_exported(export, storage_resource, make_allocation):
-    storage = make_allocation(storage_resource)
+def test_only_storage_allocations_are_exported(export, storage_resource, make_allocation, project):
+    storage = make_allocation(project, storage_resource)
     cluster = Resource.objects.create(
         resource_type=ResourceType.objects.get_or_create(name="Cluster", description="compute")[0],
         name="cluster",
         description="a compute resource",
     )
-    make_allocation(cluster)
+    make_allocation(project, cluster)
 
     rows = export()
     assert [row[0] for row in rows[1:]] == [str(storage.pk)]
 
 
-def test_allocation_on_several_storage_resources_appears_once(export, storage_resource, make_allocation):
+def test_allocation_on_several_storage_resources_appears_once(export, storage_resource, make_allocation, project):
     second = Resource.objects.create(
         resource_type=storage_resource.resource_type,
         name="other-storage",
         description="a second storage resource",
     )
-    allocation = make_allocation(storage_resource, second)
+    allocation = make_allocation(project, storage_resource, second)
 
     rows = export()
     assert [row[0] for row in rows[1:]] == [str(allocation.pk)]
     assert column(rows, "resources")[str(allocation.pk)] == "hpc-storage; other-storage"
 
 
-def test_attribute_columns_are_discovered_and_filled(export, storage_resource, make_allocation):
-    with_quota = make_allocation(storage_resource, attributes={"Storage Quota (TB)": "10"})
-    without_quota = make_allocation(storage_resource)
+def test_attribute_columns_are_discovered_and_filled(export, storage_resource, make_allocation, project):
+    with_quota = make_allocation(project, storage_resource, attributes={"Storage Quota (TB)": "10"})
+    without_quota = make_allocation(project, storage_resource)
 
     rows = export()
     quota = column(rows, "allocation_attribute: Storage Quota (TB)")
@@ -105,15 +105,15 @@ def test_attribute_columns_are_discovered_and_filled(export, storage_resource, m
     assert quota[str(without_quota.pk)] == ""
 
 
-def test_private_attributes_are_included(export, storage_resource, make_allocation):
-    allocation = make_allocation(storage_resource, attributes={"secret_attr": "hidden"})
+def test_private_attributes_are_included(export, storage_resource, make_allocation, project):
+    allocation = make_allocation(project, storage_resource, attributes={"secret_attr": "hidden"})
 
     rows = export()
     assert column(rows, "allocation_attribute: secret_attr")[str(allocation.pk)] == "hidden"
 
 
-def test_repeated_attribute_values_share_a_cell(export, storage_resource, make_allocation):
-    allocation = make_allocation(storage_resource, attributes={"Storage Path": "/one"})
+def test_repeated_attribute_values_share_a_cell(export, storage_resource, make_allocation, project):
+    allocation = make_allocation(project, storage_resource, attributes={"Storage Path": "/one"})
     allocation.allocationattribute_set.create(
         allocation_attribute_type=allocation.allocationattribute_set.first().allocation_attribute_type,
         value="/two",
@@ -123,9 +123,9 @@ def test_repeated_attribute_values_share_a_cell(export, storage_resource, make_a
     assert column(rows, "allocation_attribute: Storage Path")[str(allocation.pk)] == "/one; /two"
 
 
-def test_project_attributes_are_exported(export, storage_resource, make_allocation, make_project_attribute):
-    allocation = make_allocation(storage_resource)
-    make_project_attribute("Department", "Biology")
+def test_project_attributes_are_exported(export, storage_resource, make_allocation, make_project_attribute, project):
+    allocation = make_allocation(project, storage_resource)
+    make_project_attribute(project, "Department", "Biology")
 
     rows = export()
     assert column(rows, "project_attribute: Department")[str(allocation.pk)] == "Biology"
@@ -133,7 +133,7 @@ def test_project_attributes_are_exported(export, storage_resource, make_allocati
 
 def test_special_characters_round_trip(export, storage_resource, make_allocation, project):
     """Commas, quotes and newlines in free text must survive CSV quoting."""
-    allocation = make_allocation(storage_resource, justification="line one\nline two, with a comma")
+    allocation = make_allocation(project, storage_resource, justification="line one\nline two, with a comma")
 
     rows = export()
     assert len(rows) == 2, "an embedded newline must not split the row"
@@ -141,21 +141,21 @@ def test_special_characters_round_trip(export, storage_resource, make_allocation
     assert column(rows, "project_title")[str(allocation.pk)] == project.title
 
 
-def test_every_row_has_the_full_width(export, storage_resource, make_allocation, make_project_attribute):
-    make_allocation(storage_resource, attributes={"Storage Quota (TB)": "10"})
-    make_allocation(storage_resource)
-    make_project_attribute("Department", "Biology")
+def test_every_row_has_the_full_width(export, storage_resource, make_allocation, make_project_attribute, project):
+    make_allocation(project, storage_resource, attributes={"Storage Quota (TB)": "10"})
+    make_allocation(project, storage_resource)
+    make_project_attribute(project, "Department", "Biology")
 
     rows = export()
     assert all(len(row) == len(rows[0]) for row in rows[1:])
 
 
 def test_export_does_not_scale_queries_with_rows(
-    django_assert_max_num_queries, client, superuser, storage_resource, make_allocation
+    django_assert_max_num_queries, client, superuser, storage_resource, make_allocation, project
 ):
     """Prefetching must keep the query count flat as allocations are added."""
     for _ in range(25):
-        make_allocation(storage_resource, attributes={"Storage Quota (TB)": "10", "Storage Path": "/p"})
+        make_allocation(project, storage_resource, attributes={"Storage Quota (TB)": "10", "Storage Path": "/p"})
 
     client.force_login(superuser)
     with django_assert_max_num_queries(15):
