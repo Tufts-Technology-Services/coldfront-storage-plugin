@@ -475,8 +475,8 @@ dev = [
 
 [[package]]
 name = "coldfront-utils"
-version = "0.4.0"
-source = { git = "https://github.com/Tufts-Technology-Services/coldfront-utils.git#e0a7e62b0104c4b1093f0e1a29ac93aff97421bd" }
+version = "0.9.0"
+source = { git = "https://github.com/Tufts-Technology-Services/coldfront-utils.git#09ea6b0a82148d3d3f6550e41bfe8dbd430acfdd" }
 dependencies = [
     { name = "coldfront" },
 ]
