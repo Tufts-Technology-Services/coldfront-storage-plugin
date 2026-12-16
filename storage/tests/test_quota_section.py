@@ -165,7 +165,7 @@ def test_saving_stores_the_quota_in_plain_notation(asking_storage, project, pi, 
     section = section_for(asking_storage, project, pi)
     form = section.build_form({f"{QUOTA_SECTION_NAME}-quota": posted})
     assert form.is_valid(), form.errors
-    allocation = make_allocation()
+    allocation = make_allocation(project)
 
     section.save(allocation, form)
 
@@ -187,7 +187,7 @@ def test_saving_doesnt_depend_on_the_forms_clean(asking_storage, project, pi, ma
     section = SiteQuotaSection(resource=asking_storage, project=project, user=pi)
     form = section.build_form({f"{QUOTA_SECTION_NAME}-quota": "2.5"})
     assert form.is_valid(), form.errors
-    allocation = make_allocation()
+    allocation = make_allocation(project)
 
     section.save(allocation, form)
 
@@ -216,7 +216,7 @@ def test_with_two_quota_types_the_first_is_used(asking_storage, project, pi, mak
     section = section_for(asking_storage, project, pi)
     form = section.build_form({f"{QUOTA_SECTION_NAME}-quota": "2.5"})
     assert form.is_valid(), form.errors
-    allocation = make_allocation()
+    allocation = make_allocation(project)
 
     section.save(allocation, form)
 
@@ -281,8 +281,8 @@ def test_no_storage_receiver_filters_on_coldfronts_view():
     assert request_checks.check_sender_filters(None) == []
 
 
-def test_adding_attributes_runs_for_the_request_pages_view(storage_resource, make_allocation):
-    requested, elsewhere = make_allocation(storage_resource), make_allocation(storage_resource)
+def test_adding_attributes_runs_for_the_request_pages_view(storage_resource, make_allocation, project):
+    requested, elsewhere = make_allocation(project, storage_resource), make_allocation(project, storage_resource)
 
     with patch.object(signals, "add_attributes_to_new_storage_allocation") as add_attributes:
         signals.enable_add_attributes()

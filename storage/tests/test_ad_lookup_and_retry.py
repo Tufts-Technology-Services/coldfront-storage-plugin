@@ -37,8 +37,8 @@ def ad(ad_search):
 
 
 @pytest.fixture
-def allocation(storage_resource, make_allocation):
-    return make_allocation(storage_resource)
+def allocation(storage_resource, make_allocation, project):
+    return make_allocation(project, storage_resource)
 
 
 # --- lookup_ad_entries -----------------------------------------------------------------------
@@ -151,9 +151,11 @@ def test_a_missing_user_is_waited_for_too(mock_provision, mock_check, mock_sched
 @patch("storage.directory_structure.tasks.create_project_folders")
 @patch("storage.directory_structure.tasks.get_allocation_group", return_value="g")
 def test_folder_creation_waits_for_the_group(
-    mock_group, mock_folders, mock_schedule, ad, storage_resource, make_allocation
+    mock_group, mock_folders, mock_schedule, ad, storage_resource, make_allocation, project
 ):
-    allocation = make_allocation(storage_resource, attributes={CLUSTER_PATH_ATTRIBUTE_NAME: "/cluster/tufts/p"})
+    allocation = make_allocation(
+        project, storage_resource, attributes={CLUSTER_PATH_ATTRIBUTE_NAME: "/cluster/tufts/p"}
+    )
     ad.get_ad_group.return_value = None
 
     result = directory_tasks.create_folders(allocation.pk, "hpc_project")
@@ -170,9 +172,11 @@ def test_folder_creation_waits_for_the_group(
 @patch("storage.directory_structure.tasks.create_project_folders")
 @patch("storage.directory_structure.tasks.get_allocation_group", return_value="g")
 def test_folder_creation_reports_success_on_the_task_report(
-    mock_group, mock_folders, mock_schedule, storage_resource, make_allocation
+    mock_group, mock_folders, mock_schedule, storage_resource, make_allocation, project
 ):
-    allocation = make_allocation(storage_resource, attributes={CLUSTER_PATH_ATTRIBUTE_NAME: "/cluster/tufts/p"})
+    allocation = make_allocation(
+        project, storage_resource, attributes={CLUSTER_PATH_ATTRIBUTE_NAME: "/cluster/tufts/p"}
+    )
 
     result = directory_tasks.create_folders(allocation.pk, "hpc_project")
 
@@ -268,9 +272,11 @@ def test_waiting_for_ad_makes_no_vast_calls(ad, allocation, task):
 @patch("storage.directory_structure.tasks.create_project_folders")
 @patch("storage.directory_structure.tasks.get_allocation_group", return_value="g")
 def test_folder_creation_waits_for_the_owner_too(
-    mock_group, mock_folders, mock_schedule, ad, storage_resource, make_allocation
+    mock_group, mock_folders, mock_schedule, ad, storage_resource, make_allocation, project
 ):
-    allocation = make_allocation(storage_resource, attributes={CLUSTER_PATH_ATTRIBUTE_NAME: "/cluster/tufts/p"})
+    allocation = make_allocation(
+        project, storage_resource, attributes={CLUSTER_PATH_ATTRIBUTE_NAME: "/cluster/tufts/p"}
+    )
     ad.get_ad_user.return_value = None
 
     directory_tasks.create_folders(allocation.pk, "hpc_project")

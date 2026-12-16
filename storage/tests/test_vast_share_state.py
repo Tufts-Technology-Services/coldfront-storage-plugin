@@ -25,14 +25,14 @@ def fake_ad_search(ad_search):
 
 
 @pytest.fixture
-def share_state_attribute_type(make_attribute_type):
+def share_state_attribute_type(make_allocation_attribute_type):
     """update_allocation_attribute_value looks this type up, so it must already exist."""
-    return make_attribute_type(SHARE_CREATION_STATE_ATTRIBUTE_NAME)
+    return make_allocation_attribute_type(SHARE_CREATION_STATE_ATTRIBUTE_NAME)
 
 
 @pytest.fixture
-def allocation(storage_resource, make_allocation, share_state_attribute_type):
-    return make_allocation(storage_resource)
+def allocation(storage_resource, make_allocation, share_state_attribute_type, project):
+    return make_allocation(project, storage_resource)
 
 
 # --- the plain share task ----------------------------------------------------------------

@@ -84,8 +84,8 @@ SHARE_TASKS = [
 
 
 @pytest.fixture
-def share_allocation(storage_resource, make_allocation):
-    return make_allocation(storage_resource)
+def share_allocation(storage_resource, make_allocation, project):
+    return make_allocation(project, storage_resource)
 
 
 @contextmanager
@@ -174,9 +174,11 @@ def test_a_retry_before_vast_is_done_runs_vast_again(
 @patch("coldfront_utils.tasks.reschedulable.schedule")
 @patch("storage.directory_structure.tasks.get_allocation_group", return_value="g")
 def test_folder_creation_waits_for_the_directory(
-    mock_group, mock_schedule, structure_type, folder_step, storage_resource, make_allocation
+    mock_group, mock_schedule, structure_type, folder_step, storage_resource, make_allocation, project
 ):
-    allocation = make_allocation(storage_resource, attributes={CLUSTER_PATH_ATTRIBUTE_NAME: "/cluster/tufts/p"})
+    allocation = make_allocation(
+        project, storage_resource, attributes={CLUSTER_PATH_ATTRIBUTE_NAME: "/cluster/tufts/p"}
+    )
 
     with patch(f"storage.directory_structure.tasks.{folder_step}", side_effect=NOT_VISIBLE):
         result = directory_tasks.create_folders(allocation.pk, structure_type, retries=2, wait=3)
@@ -191,9 +193,11 @@ def test_folder_creation_waits_for_the_directory(
 @patch("storage.directory_structure.tasks.create_project_folders", side_effect=NOT_VISIBLE)
 @patch("storage.directory_structure.tasks.get_allocation_group", return_value="g")
 def test_folder_creation_fails_once_its_retries_run_out(
-    mock_group, mock_folders, mock_schedule, storage_resource, make_allocation
+    mock_group, mock_folders, mock_schedule, storage_resource, make_allocation, project
 ):
-    allocation = make_allocation(storage_resource, attributes={CLUSTER_PATH_ATTRIBUTE_NAME: "/cluster/tufts/p"})
+    allocation = make_allocation(
+        project, storage_resource, attributes={CLUSTER_PATH_ATTRIBUTE_NAME: "/cluster/tufts/p"}
+    )
 
     with pytest.raises(ClusterDirectoryNotVisibleError):
         directory_tasks.create_folders(allocation.pk, "hpc_project", retries=0)
@@ -206,10 +210,12 @@ def test_folder_creation_fails_once_its_retries_run_out(
 @patch("storage.directory_structure.tasks.lookup_ad_entries")
 @patch("storage.directory_structure.tasks.get_allocation_group", return_value="g")
 def test_folder_creation_for_an_allocation_no_longer_active_is_skipped(
-    mock_group, mock_lookup, mock_folders, mock_schedule, storage_resource, make_allocation
+    mock_group, mock_lookup, mock_folders, mock_schedule, storage_resource, make_allocation, project
 ):
     """A retry, or a re-run by hand, after the allocation has expired: its directory may be gone."""
-    allocation = make_allocation(storage_resource, attributes={CLUSTER_PATH_ATTRIBUTE_NAME: "/cluster/tufts/p"})
+    allocation = make_allocation(
+        project, storage_resource, attributes={CLUSTER_PATH_ATTRIBUTE_NAME: "/cluster/tufts/p"}
+    )
     allocation.status = AllocationStatusChoice.objects.get_or_create(name="Expired")[0]
     allocation.save()
 
