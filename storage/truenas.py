@@ -168,4 +168,6 @@ def get_truenas_client(client_config_id):
     cl.starfish_hosts = client_config.get("starfish_hosts", [])
     cl.globus_hosts = client_config.get("globus_hosts", [])
     cl.gateway_hosts = client_config.get("gateway_hosts", [])
+    # the kinds of share (starfish, globus, gateway) whose NFS export includes the snapshots; TrueNAS Enterprise only
+    cl.expose_snapshots_on = client_config.get("expose_snapshots_on", [])
     return cl

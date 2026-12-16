@@ -146,6 +146,15 @@ STORAGE_PLUGIN_CLIENTS = {
         "host": "truenas_host",
         "api_key": "truenas_api_key",
         "native_path_attribute_name": "truenas_path",  # name of the allocation attribute that will hold the native path value for this client
+        "parent_dataset": "pool/projects",  # project datasets are made under it
+        "verify_certs": True,
+        # the hosts each project's NFS shares export to; share creation refuses an empty list
+        "starfish_hosts": ["10.0.0.10"],
+        "globus_hosts": ["10.0.0.20"],
+        "gateway_hosts": ["10.0.0.30", "10.0.0.31"],
+        # optional: the kinds of share whose export includes the dataset's snapshots, so users can
+        # restore from .zfs/snapshot (expose_snapshots, a TrueNAS Enterprise feature). Default none.
+        "expose_snapshots_on": ["gateway", "globus"],
     },
 }
 ```
