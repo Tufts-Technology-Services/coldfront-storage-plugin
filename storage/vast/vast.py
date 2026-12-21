@@ -3,7 +3,6 @@ import re
 import time
 from pathlib import Path
 
-import requests
 import urllib3
 from coldfront_utils import validate_posix_path
 from coldfront_utils.tasks import reschedulable
@@ -361,14 +360,16 @@ def set_share_acl(params: dict, share_name: str, aces: list, view_existed: bool)
 
 
 def check_folder(native_path: str, client_config_id: str):
+    from vast_api_client import VastNotFoundError
+
     vast_path = native_path.strip()  # remove any leading or trailing whitespace
     validate_posix_path(vast_path)  # validate the path before using it to get the folder
     vc = get_vast_client(client_config_id)
     try:
         return vc.get_folder(vast_path)
-    except requests.exceptions.HTTPError as e:
+    except VastNotFoundError as e:
         logger.error(f"Error checking folder for path {native_path} in VAST: {e}")
-        raise VastViewNotFoundError(f"Folder not found for path {native_path} in VAST: {e}")
+        raise VastViewNotFoundError(f"Folder not found for path {native_path} in VAST: {e}") from e
 
 
 def get_vast_client(client_config_id: str):
