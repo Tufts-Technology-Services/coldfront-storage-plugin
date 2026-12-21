@@ -121,6 +121,7 @@ first time it writes one.
 6. Create a Resource of type 'Storage' that corresponds to your storage system. Your resource should be a unique combination of storage system parameters.
 
 7. Create a StorageHandler that corresponds to the Resource you just created and configure it with the appropriate client IDs for usage, quota, and creation. 
+Tick `usage_only` for a resource with no quota of its own (see "Usage-only resources").
 The client IDs should correspond to the keys in the `STORAGE_PLUGIN_CLIENTS` setting that you will add in the next step.
 
 
@@ -251,6 +252,20 @@ one, is named `QUOTA_ATTRIBUTE_NAME`.
 The card's wording is in `storage/allocation_request/quota_intro.html`: override that template to
 change it. The request page's template must render `{{ form.request_sections }}` (ColdFront's own
 does); coldfront-utils' warning `W002` says when it doesn't.
+
+## Usage-only resources
+
+A resource whose storage has no quota of its own, and only reports usage (a folder in a shared
+dataset, say), has `usage_only` set on its StorageHandler. Its allocations' quota attribute holds the
+usage the batch reports, not a size to make:
+
+- Share creation doesn't need a quota, or the allocation's group: it passes the share task `None` for
+  the quota, and the task (e.g. `storage.truenas.create_folder_share`) takes the folder's owner and
+  group from its client config. It still needs the allocation's path.
+- `set_storage_quota` does nothing and records nothing: no quota update state, so no failure for
+  ticketing to file.
+
+Set `quota_on_request` to `No` on the resource too, so its request form doesn't ask for a quota.
 
 ## Home and scratch in the REST API
 

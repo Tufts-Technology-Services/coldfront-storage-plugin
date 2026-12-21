@@ -14,6 +14,7 @@ class StorageHandlerAdmin(admin.ModelAdmin):
         "create_client_id",
         "get_usage_batch_task",
         "usage_client_id",
+        "usage_only",
     ]
     search_fields = ["resource__name"]
     ordering = ["resource__name"]
