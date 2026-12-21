@@ -39,6 +39,9 @@ starfish = [
 ]
 
 vast = [
+    # storage.vast.smb_acl: the Windows ACL on a new SMB share, which VAST's API can't set. Pure Python (NTLM via
+    # pyspnego), so it needs nothing outside the venv.
+    "smbprotocol>=1.17.0",
     "vast_api_client@git+https://github.com/Tufts-Technology-Services/vast-api-client.git",
 ]
 
