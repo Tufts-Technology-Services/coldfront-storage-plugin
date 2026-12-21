@@ -1,4 +1,5 @@
 import logging
+from pathlib import PurePosixPath
 
 from coldfront_utils import validate_posix_path
 from coldfront_utils.tasks import reschedulable
@@ -153,6 +154,46 @@ def create_share_wait_for_group(
     # the action, not the create_share task: nesting the tasks would nest their state handling
     provision_share(native_path, quota_bytes, owner, group, client_config_id)
     write_back_quota(native_path, client_config_id, allocation_pk)
+
+
+#: the client config settings create_folder_share gives a new folder
+FOLDER_SETTINGS = ("folder_uid", "folder_gid", "folder_mode")
+
+
+@records_share_creation_state
+def create_folder_share(
+    native_path: str, quota_bytes: int | None, owner: str, group: str, client_config_id: str, allocation_pk: int
+) -> None:
+    """Task entry point: storage that's a plain folder directly under the client's parent dataset (Tier 3,
+    in cold), not a dataset: no quota and no shares. The folder gets the client config's folder_uid,
+    folder_gid and folder_mode; quota_bytes, owner and group are taken as create_share passes them, and
+    not used. An existing folder is left as it is. The decorator records the outcome on the allocation."""
+    client_config = get_client_config(client_config_id)
+    missing = [setting for setting in FOLDER_SETTINGS if setting not in client_config]
+    if missing:
+        raise ValueError(f"TrueNAS client {client_config_id!r} has no {', '.join(missing)} for new folders")
+
+    truenas_path = PurePosixPath(native_path.strip())
+    validate_posix_path(str(truenas_path))
+    tc = get_truenas_client(client_config_id)
+    parent = PurePosixPath(f"/mnt/{tc.parent_dataset}")
+    if truenas_path.parent != parent:
+        raise ValueError(f"{truenas_path} isn't a folder directly under {parent}")
+
+    folder_name = truenas_path.name
+    existing = tc.get_folder_info(folder_name)
+    if existing:
+        if existing.get("type") != "DIRECTORY":
+            raise ValueError(f"{truenas_path} exists and isn't a folder (it's a {existing.get('type')})")
+        logger.info(f"Folder {truenas_path} already exists; its owner, group and mode are left as they are")
+        return
+    logger.info(f"Creating folder {truenas_path}")
+    tc.create_folder(
+        folder_name,
+        uid=client_config["folder_uid"],
+        gid=client_config["folder_gid"],
+        mode=client_config["folder_mode"],
+    )
 
 
 def get_truenas_client(client_config_id):

@@ -175,8 +175,24 @@ STORAGE_PLUGIN_CLIENTS = {
         # restore from .zfs/snapshot (expose_snapshots, a TrueNAS Enterprise feature). Default none.
         "expose_snapshots_on": ["gateway", "globus"],
     },
+    "truenas_cold": {  # for folders in a dataset (StorageHandler create task storage.truenas.create_folder_share)
+        "type": "truenas",
+        # host, api_key, native_path_attribute_name and verify_certs as above
+        "parent_dataset": "pool/projects/cold",  # each allocation's folder is made directly in it
+        # every new folder's owner, group and mode; folders that exist are never changed, so a change here
+        # applies only to folders made after it. Numeric ids: nothing is looked up in AD.
+        "folder_uid": 0,
+        "folder_gid": 5000,
+        "folder_mode": "2770",  # three or four octal digits
+    },
 }
 ```
+
+`storage.truenas.create_folder_share` is for storage that's a plain folder in a dataset, not a dataset
+of its own: no quota, and no NFS shares, since the dataset's own shares cover the folder. The
+allocation's path must be directly under the client's `parent_dataset`. The folder gets the client's
+`folder_uid`, `folder_gid` and `folder_mode`, not the PI and the allocation's group, and is read back
+to check them. A folder that's already there (a re-run, or one made by hand) is left as it is.
 
 9. Optionally, allow new shares with mixed-case names, in `local_settings.py`:
 ```python
