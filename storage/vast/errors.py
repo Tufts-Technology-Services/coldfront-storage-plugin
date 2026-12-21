@@ -30,3 +30,7 @@ class VastQuotaListingError(VastError):
 
     The task that sent it raises VAST's own error; the ones waiting raise this, with that error's text.
     """
+
+
+class VastShareAclError(VastError):
+    """Raised when the Windows ACL read back from a new SMB share lacks entries that were written to it."""
