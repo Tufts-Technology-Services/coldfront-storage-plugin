@@ -250,6 +250,7 @@ def test_an_smb_share_for_a_group_without_a_gid_is_created(
         "smb_host": "smb.example.edu",
         "smb_user": "EXAMPLE\\svc",
         "smb_password": "secret",
+        "smb_share_owner": "S-1-5-21-9",
         "smb_share_acl": [],
     }
 

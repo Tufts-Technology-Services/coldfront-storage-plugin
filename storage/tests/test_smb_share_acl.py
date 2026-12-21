@@ -35,6 +35,7 @@ RSTORE = {
     "smb_host": "smb.example.edu",
     "smb_user": "EXAMPLE\\svc",
     "smb_password": "smb-secret",
+    "smb_share_owner": ADMINS,
     "smb_share_acl": [
         {"sid": ADMINS, "rights": "full"},
         {"sid": SUPPORT, "rights": "modify"},
@@ -88,7 +89,7 @@ def provision():
 
 def test_a_new_share_gets_the_standing_entries_and_the_project_group(rstore, ad, vms, set_dacl):
     provision()
-    set_dacl.assert_called_once_with("smb.example.edu", "lab$", "EXAMPLE\\svc", "smb-secret", SHARE_ACES)
+    set_dacl.assert_called_once_with("smb.example.edu", "lab$", "EXAMPLE\\svc", "smb-secret", SHARE_ACES, owner=ADMINS)
 
 
 def test_the_view_is_made_without_acls(rstore, ad, vms, set_dacl):
@@ -109,7 +110,7 @@ def test_the_acl_is_set_after_the_view_and_before_the_quota(rstore, ad, vms, set
 # --- the settings
 
 
-@pytest.mark.parametrize("key", ["smb_host", "smb_user", "smb_password", "smb_share_acl"])
+@pytest.mark.parametrize("key", ["smb_host", "smb_user", "smb_password", "smb_share_owner", "smb_share_acl"])
 def test_missing_smb_settings_fail_before_anything_is_made(rstore, ad, vms, set_dacl, key):
     del rstore[key]
     with pytest.raises(ValueError, match=key):
@@ -129,6 +130,13 @@ def test_missing_smb_settings_fail_before_anything_is_made(rstore, ad, vms, set_
 def test_a_bad_standing_entry_fails_before_anything_is_made(rstore, ad, vms, set_dacl, entry, match):
     rstore["smb_share_acl"] = [entry]
     with pytest.raises(ValueError, match=match):
+        provision()
+    vms.add_view.assert_not_called()
+
+
+def test_a_bad_owner_fails_before_anything_is_made(rstore, ad, vms, set_dacl):
+    rstore["smb_share_owner"] = "TUFTS\\TTS_RSCH_SHARE_ADMIN"
+    with pytest.raises(ValueError, match="smb_share_owner"):
         provision()
     vms.add_view.assert_not_called()
 

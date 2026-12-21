@@ -122,14 +122,18 @@ def _send(fd, request) -> bytes:
     return fd.connection.receive(sent)["data"].get_value()
 
 
-def set_protected_dacl(host: str, share: str, username: str, password: str, aces: Iterable[Ace]) -> list[Ace]:
+def set_protected_dacl(
+    host: str, share: str, username: str, password: str, aces: Iterable[Ace], *, owner: str | None = None
+) -> list[Ace]:
     """
     Replace a share root's DACL with a protected one holding ``aces``, leaving the owner alone. The root is opened
     for exactly READ_CONTROL and WRITE_DAC, and the DACL is read back on the same handle.
     :param username: DOMAIN\\user or user@domain, logged in with NTLM
+    :param owner: if given, the SID the root must be owned by: checked first, and nothing is written if it isn't.
+        The owner keeps implicit rights, changing permissions among them, whatever the DACL says.
     :return: the access-allowed entries read back
     :raises SMBOSError: if the root can't be opened, e.g. with STATUS_ACCESS_DENIED once this has been done
-    :raises VastShareAclError: if any of ``aces`` is missing when read back
+    :raises VastShareAclError: if the owner is wrong, or any of ``aces`` is missing when read back
     """
     aces = list(aces)
     descriptor = build_protected_dacl(aces)
@@ -148,6 +152,12 @@ def set_protected_dacl(host: str, share: str, username: str, password: str, aces
             auth_protocol="ntlm",
             connection_cache=connection_cache,
         ) as directory:
+            if owner is not None:
+                found = read_security(directory.fd).get_owner()
+                if found is None or str(found) != owner:
+                    raise VastShareAclError(
+                        rf"\\{host}\{share} is owned by {found}, not {owner}: leaving its ACL as it is"
+                    )
             write_dacl(directory.fd, descriptor)
             # on the same handle: the account may have just written away its own access
             stored = allowed_aces(read_security(directory.fd))

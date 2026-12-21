@@ -312,7 +312,8 @@ def smb_share_aces(params: dict, group_sid: str) -> list:
     """The Windows ACL entries a new SMB share gets: the client config's standing ones, then the project group's.
 
     Each passes down to everything in the share. The group gets Modify, as on the shares staff made by hand.
-    Raises ValueError, before anything is made, if the client config's SMB settings are missing or wrong.
+    Raises ValueError, before anything is made, if the client config's SMB settings (smb_share_owner included,
+    which set_share_acl checks) are missing or wrong.
     """
     from storage.vast import smb_acl
 
@@ -320,6 +321,11 @@ def smb_share_aces(params: dict, group_sid: str) -> list:
     for key in ("smb_host", "smb_user", "smb_password"):
         if not params.get(key):
             raise ValueError(f"The VAST client config has no {key}, which SMB shares need")
+    if not SID_PATTERN.fullmatch(str(params.get("smb_share_owner") or "")):
+        raise ValueError(
+            f"The VAST client config's smb_share_owner, which SMB shares need, isn't a SID: "
+            f"{params.get('smb_share_owner')!r}"
+        )
     if params.get("smb_share_acl") is None:
         raise ValueError("The VAST client config has no smb_share_acl, which SMB shares need (it may be empty)")
     aces = []
@@ -349,7 +355,14 @@ def set_share_acl(params: dict, share_name: str, aces: list, view_existed: bool)
 
     logger.info(f"Setting the Windows ACL of SMB share {share_name}")
     try:
-        smb_acl.set_protected_dacl(params["smb_host"], share_name, params["smb_user"], params["smb_password"], aces)
+        smb_acl.set_protected_dacl(
+            params["smb_host"],
+            share_name,
+            params["smb_user"],
+            params["smb_password"],
+            aces,
+            owner=params["smb_share_owner"],
+        )
     except SMBOSError as error:
         if not (view_existed and error.ntstatus == NtStatus.STATUS_ACCESS_DENIED):
             raise
@@ -416,6 +429,7 @@ def get_vast_params(client_config_id: str):
         "smb_host": client_config.get("smb_host"),
         "smb_user": client_config.get("smb_user"),
         "smb_password": client_config.get("smb_password"),
+        "smb_share_owner": client_config.get("smb_share_owner"),
         "smb_share_acl": client_config.get("smb_share_acl"),
     }
 

@@ -135,7 +135,7 @@ class FakeDirectory:
 def smb_calls(monkeypatch):
     """Records the SMB calls set_protected_dacl makes; the share stores whatever DACL is written to it."""
     calls = []
-    stored = {}
+    stored = {"owner": ADMINS, "dacl": None}  # VAST makes the folder owned by the admin group
 
     def open_file(path, **kwargs):
         calls.append(("open", path, kwargs))
@@ -143,11 +143,18 @@ def smb_calls(monkeypatch):
 
     def write_dacl(fd, descriptor):
         calls.append(("write", fd))
-        stored["descriptor"] = round_trip(descriptor)
+        stored["dacl"] = round_trip(descriptor).get_dacl()
 
     def read_security(fd):
         calls.append(("read", fd))
-        return stored["descriptor"]
+        descriptor = SMB2CreateSDBuffer()
+        descriptor["control"].set_flag(SDControl.SELF_RELATIVE)
+        owner = SIDPacket()
+        owner.from_string(stored["owner"])
+        descriptor.set_owner(owner)
+        if stored["dacl"] is not None:
+            descriptor.set_dacl(stored["dacl"])
+        return round_trip(descriptor)
 
     def reset_connection_cache(**kwargs):
         calls.append(("reset", kwargs))
@@ -159,9 +166,9 @@ def smb_calls(monkeypatch):
     return calls
 
 
-def set_share_dacl(aces=SHARE_ACES):
+def set_share_dacl(aces=SHARE_ACES, **kwargs):
     # nothing is sent, so a user and password are safe here
-    return set_protected_dacl("smb.example.edu", "lab$", "EXAMPLE\\svc", "secret", aces)
+    return set_protected_dacl("smb.example.edu", "lab$", "EXAMPLE\\svc", "secret", aces, **kwargs)
 
 
 def test_opens_the_share_root_as_a_directory_for_exactly_read_control_and_write_dac(smb_calls):
@@ -185,6 +192,20 @@ def test_writes_then_reads_back_on_the_same_handle(smb_calls):
     assert [call[0] for call in smb_calls] == ["open", "write", "read", "close", "reset"]
     handles = {call[1] for call in smb_calls if call[0] in ("write", "read", "close")}
     assert len(handles) == 1
+
+
+def test_checks_the_owner_on_the_same_handle_before_writing(smb_calls):
+    set_share_dacl(owner=ADMINS)
+    assert [call[0] for call in smb_calls] == ["open", "read", "write", "read", "close", "reset"]
+    assert len({call[1] for call in smb_calls if call[0] in ("read", "write", "close")}) == 1
+
+
+def test_a_wrong_owner_raises_and_writes_nothing(smb_calls):
+    # the owner keeps implicit rights, changing permissions among them, whatever the DACL says
+    with pytest.raises(VastShareAclError, match=f"owned by {ADMINS}, not {SUPPORT}"):
+        set_share_dacl(owner=SUPPORT)
+    assert "write" not in [call[0] for call in smb_calls]
+    assert smb_calls[-1][0] == "reset"
 
 
 def test_returns_the_entries_read_back(smb_calls):

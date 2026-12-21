@@ -153,6 +153,9 @@ STORAGE_PLUGIN_CLIENTS = {
         "smb_host": "smb.example.edu",
         "smb_user": "EXAMPLE\\svc_account",
         "smb_password": "smb_password",
+        # the SID each new share's folder must be owned by (VAST sets it): checked before the ACL is written,
+        # and the share is left alone if it's wrong, since the owner can always change the permissions
+        "smb_share_owner": "S-1-5-21-...",
         "smb_share_acl": [
             {"sid": "S-1-5-21-...", "rights": "full"},  # e.g. the storage admins
         ],
