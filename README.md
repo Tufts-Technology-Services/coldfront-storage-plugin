@@ -262,8 +262,15 @@ usage the batch reports, not a size to make:
 - Share creation doesn't need a quota, or the allocation's group: it passes the share task `None` for
   the quota, and the task (e.g. `storage.truenas.create_folder_share`) takes the folder's owner and
   group from its client config. It still needs the allocation's path.
+- The change request page leaves out the quota, with a note saying why, so a change request can't
+  ask to change it. Other changeable attributes are still offered.
 - `set_storage_quota` does nothing and records nothing: no quota update state, so no failure for
-  ticketing to file.
+  ticketing to file. (A change request already pending when `usage_only` is set can still change the
+  attribute in ColdFront; the next usage batch writes the usage back over it.)
+
+The plugin replaces ColdFront's `AllocationChangeView` for this in its `ready()`, as billing does too.
+Billing's view subclasses the one in place when it loads, so both changes last as long as storage
+comes before billing in `INSTALLED_APPS`; `storage.W004` warns when the page in use isn't storage's.
 
 Set `quota_on_request` to `No` on the resource too, so its request form doesn't ask for a quota.
 
