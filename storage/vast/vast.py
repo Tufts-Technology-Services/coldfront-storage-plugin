@@ -1,8 +1,8 @@
 import logging
+import re
 import time
 from pathlib import Path
 
-import requests
 import urllib3
 from coldfront_utils import validate_posix_path
 from coldfront_utils.tasks import reschedulable
@@ -24,6 +24,10 @@ from storage.utils import (
 from storage.vast.errors import VastQuotaListingError, VastQuotaNotFoundError, VastViewNotFoundError
 
 logger = logging.getLogger(__name__)
+
+# an SMB share's ACL entries pass down to everything in it (object and container inherit)
+SMB_SHARE_ACE_FLAGS = 0x1 | 0x2
+SID_PATTERN = re.compile(r"S-1-\d+(-\d+)+")
 
 # The whole quota listing took 20-31s on RStore (2026-12), and django-q stops a task at 120s, so this
 # leaves room to update the allocations afterwards
@@ -286,44 +290,99 @@ def provision_smb_share(native_path: str, quota_bytes: int, group: str, client_c
     vast_path = Path(
         native_path.strip()
     )  # convert to Path object for easier manipulation and to ensure consistent formatting
-    # view create will create the directory
-    view = vc.get_views(path=vast_path)
-    if len(view) > 0:
+    aces = smb_share_aces(params, group_info.get("objectSid")[0])  # before anything is made
+    share_name = f"{vast_path.name}$"
+    # view create will create the directory, which inherits its ACL until set_share_acl replaces it
+    view_existed = len(vc.get_views(path=vast_path)) > 0
+    if view_existed:
         logger.warning(f"{vast_path} View already exists")
     else:
-        share_name = f"{vast_path.name}$"
-        # create acls
-        acls = [vc.create_acl_from_str(**params["smb_admin_acls"])]
-        acls.append(
-            vc.create_acl_from_str(
-                **{
-                    "perm": "FULL",
-                    "grantee": "groups",
-                    "sid_str": group_info.get("objectSid")[0],
-                    "uid_or_gid": (group_info.get("gidNumber") or [None])[0],
-                }
-            )
-        )
         logger.info(f"Creating SMB view {vast_path}")
         vc.add_view(
             path=vast_path,
             protocols=params.get("protocols"),
             policy_id=params.get("view_policy_id"),
             share_name=share_name,
-            acls=acls,
         )
+    set_share_acl(params, share_name, aces, view_existed)
     add_quota_and_protected_path(vc, params, vast_path, quota_bytes)
 
 
+def smb_share_aces(params: dict, group_sid: str) -> list:
+    """The Windows ACL entries a new SMB share gets: the client config's standing ones, then the project group's.
+
+    Each passes down to everything in the share. The group gets Modify, as on the shares staff made by hand.
+    Raises ValueError, before anything is made, if the client config's SMB settings (smb_share_owner included,
+    which set_share_acl checks) are missing or wrong.
+    """
+    from storage.vast import smb_acl
+
+    rights_by_name = {"full": smb_acl.FULL_CONTROL, "modify": smb_acl.MODIFY}
+    for key in ("smb_host", "smb_user", "smb_password"):
+        if not params.get(key):
+            raise ValueError(f"The VAST client config has no {key}, which SMB shares need")
+    if not SID_PATTERN.fullmatch(str(params.get("smb_share_owner") or "")):
+        raise ValueError(
+            f"The VAST client config's smb_share_owner, which SMB shares need, isn't a SID: "
+            f"{params.get('smb_share_owner')!r}"
+        )
+    if params.get("smb_share_acl") is None:
+        raise ValueError("The VAST client config has no smb_share_acl, which SMB shares need (it may be empty)")
+    aces = []
+    for entry in [*params["smb_share_acl"], {"sid": group_sid, "rights": "modify"}]:
+        if not entry.get("sid"):
+            raise ValueError(f"An smb_share_acl entry in the VAST client config has no sid: {entry}")
+        if not SID_PATTERN.fullmatch(entry["sid"]):
+            raise ValueError(f"Not a SID (S-1-5-21-...) in smb_share_acl entry {entry}")
+        rights = rights_by_name.get(str(entry.get("rights", "")).lower())
+        if rights is None:
+            raise ValueError(f"Unknown rights in smb_share_acl entry {entry}: expected one of {list(rights_by_name)}")
+        aces.append(smb_acl.Ace(entry["sid"], rights, SMB_SHARE_ACE_FLAGS))
+    return aces
+
+
+def set_share_acl(params: dict, share_name: str, aces: list, view_existed: bool) -> None:
+    """Replace a new share's Windows ACL over SMB (storage.vast.smb_acl), as the client config's SMB account.
+
+    That account can open a share only until its ACL is set, so for a view that already existed, being refused
+    means there's nothing to do: an earlier run set it, or staff made the share by hand. For a view just made,
+    it's an error.
+    """
+    from smbprotocol.exceptions import SMBOSError
+    from smbprotocol.header import NtStatus
+
+    from storage.vast import smb_acl
+
+    logger.info(f"Setting the Windows ACL of SMB share {share_name}")
+    try:
+        smb_acl.set_protected_dacl(
+            params["smb_host"],
+            share_name,
+            params["smb_user"],
+            params["smb_password"],
+            aces,
+            owner=params["smb_share_owner"],
+        )
+    except SMBOSError as error:
+        if not (view_existed and error.ntstatus == NtStatus.STATUS_ACCESS_DENIED):
+            raise
+        logger.warning(
+            f"SMB share {share_name} already existed and {params['smb_user']} can't open it, so its ACL was set "
+            "before (by an earlier run, or by hand): leaving it as it is"
+        )
+
+
 def check_folder(native_path: str, client_config_id: str):
+    from vast_api_client import VastNotFoundError
+
     vast_path = native_path.strip()  # remove any leading or trailing whitespace
     validate_posix_path(vast_path)  # validate the path before using it to get the folder
     vc = get_vast_client(client_config_id)
     try:
         return vc.get_folder(vast_path)
-    except requests.exceptions.HTTPError as e:
+    except VastNotFoundError as e:
         logger.error(f"Error checking folder for path {native_path} in VAST: {e}")
-        raise VastViewNotFoundError(f"Folder not found for path {native_path} in VAST: {e}")
+        raise VastViewNotFoundError(f"Folder not found for path {native_path} in VAST: {e}") from e
 
 
 def get_vast_client(client_config_id: str):
@@ -366,7 +425,12 @@ def get_vast_params(client_config_id: str):
         "quota_margin_percent": margin_percent,
         "snapshot_name_template": str(client_config.get("snapshot_name_template")),
         "cluster_path_template": str(client_config.get("cluster_path_template", "/cluster/{directory_name}")),
-        "smb_admin_acls": client_config.get("smb_admin_acls", {}),
+        # SMB shares: the account that sets their Windows ACL, and the entries every share gets besides its group's
+        "smb_host": client_config.get("smb_host"),
+        "smb_user": client_config.get("smb_user"),
+        "smb_password": client_config.get("smb_password"),
+        "smb_share_owner": client_config.get("smb_share_owner"),
+        "smb_share_acl": client_config.get("smb_share_acl"),
     }
 
 

@@ -234,21 +234,30 @@ def test_an_smb_only_group_needs_no_gid(ad):
     assert group["objectSid"] == ["S-1-5-21-1"]
 
 
+@patch("storage.vast.smb_acl.set_protected_dacl")
 @patch("storage.vast.vast.add_quota_and_protected_path")
 @patch("storage.vast.vast.get_vast_params")
 @patch("storage.vast.vast.get_vast_client")
-def test_an_smb_share_for_a_group_without_a_gid_is_created(mock_client, mock_params, mock_quota, ad, allocation):
+def test_an_smb_share_for_a_group_without_a_gid_is_created(
+    mock_client, mock_params, mock_quota, mock_set_dacl, ad, allocation
+):
     ad.get_ad_group.return_value = {"objectSid": ["S-1-5-21-1"], "gidNumber": []}
     client = mock_client.return_value
     client.get_views.return_value = []
-    mock_params.return_value = {"smb_admin_acls": {}, "protocols": ["SMB"], "view_policy_id": 5}
+    mock_params.return_value = {
+        "protocols": ["SMB"],
+        "view_policy_id": 5,
+        "smb_host": "smb.example.edu",
+        "smb_user": "EXAMPLE\\svc",
+        "smb_password": "secret",
+        "smb_share_owner": "S-1-5-21-9",
+        "smb_share_acl": [],
+    }
 
     vast.create_smb_share("/rstore/lab", 10, "o", "rstore-lab", "rstore", allocation.pk)
 
     assert state_of(allocation) == ProvisionStatus.SUCCESSFUL
-    group_acl = client.create_acl_from_str.call_args_list[-1].kwargs
-    assert group_acl["sid_str"] == "S-1-5-21-1"
-    assert group_acl["uid_or_gid"] is None
+    assert [ace.sid for ace in mock_set_dacl.call_args.args[4]] == ["S-1-5-21-1"]
     client.add_view.assert_called_once()
 
 
