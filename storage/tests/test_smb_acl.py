@@ -1,13 +1,10 @@
 import pytest
+from smbprotocol.exceptions import SMBOSError
+from smbprotocol.security_descriptor import AceFlags, SDControl, SIDPacket, SMB2CreateSDBuffer
 
-pytest.importorskip("smbprotocol")
-
-from smbprotocol.exceptions import SMBOSError  # noqa: E402
-from smbprotocol.security_descriptor import AceFlags, SDControl, SIDPacket, SMB2CreateSDBuffer  # noqa: E402
-
-from storage.vast import smb_acl  # noqa: E402
-from storage.vast.errors import VastShareAclError  # noqa: E402
-from storage.vast.smb_acl import (  # noqa: E402
+from storage.vast import smb_acl
+from storage.vast.errors import VastShareAclError
+from storage.vast.smb_acl import (
     FULL_CONTROL,
     MODIFY,
     READ_CONTROL,

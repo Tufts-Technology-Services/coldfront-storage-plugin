@@ -141,6 +141,22 @@ STORAGE_PLUGIN_CLIENTS = {
         "snapshot_name_template": "{0}_proj_snap",
         "native_path_attribute_name": "vast_path",  # name of the allocation attribute that will hold the native path value for this client
     },
+    "smb": {  # for SMB shares (StorageHandler create task storage.vast.create_smb_share)
+        "type": "vast",
+        # host, user, ... as above, with "include_share": True and "protocols": ["SMB"]
+        # Each new share's Windows ACL is set over SMB after VAST makes its folder, since VAST's API can't set
+        # it. The share gets a protected DACL: these entries, then the allocation's group with Modify, all
+        # passing down to everything in the share. "rights" is "full" or "modify".
+        # smb_user needs only READ_CONTROL and WRITE_DAC on each new folder: give it them in an entry on the
+        # parent folder, inherited by subfolders one level down only (CI IO NP). The DACL written leaves that
+        # entry out, so the account can't open the share again.
+        "smb_host": "smb.example.edu",
+        "smb_user": "EXAMPLE\\svc_account",
+        "smb_password": "smb_password",
+        "smb_share_acl": [
+            {"sid": "S-1-5-21-...", "rights": "full"},  # e.g. the storage admins
+        ],
+    },
     "truenas": {
         "type": "truenas",
         "host": "truenas_host",
