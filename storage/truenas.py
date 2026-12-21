@@ -167,11 +167,9 @@ def create_folder_share(
     """Task entry point: storage that's a plain folder directly under the client's parent dataset (Tier 3,
     in cold), not a dataset: no quota and no shares. The folder gets the client config's folder_uid,
     folder_gid and folder_mode; quota_bytes, owner and group are taken as create_share passes them, and
-    not used. An existing folder is left as it is. The decorator records the outcome on the allocation."""
-    client_config = get_client_config(client_config_id)
-    missing = [setting for setting in FOLDER_SETTINGS if setting not in client_config]
-    if missing:
-        raise ValueError(f"TrueNAS client {client_config_id!r} has no {', '.join(missing)} for new folders")
+    not used. An existing folder is never changed: it counts as made, unless it's 700 and root's as a
+    failed run leaves it. The decorator records the outcome on the allocation."""
+    uid, gid, mode = folder_settings(client_config_id)
 
     truenas_path = PurePosixPath(native_path.strip())
     validate_posix_path(str(truenas_path))
@@ -185,15 +183,39 @@ def create_folder_share(
     if existing:
         if existing.get("type") != "DIRECTORY":
             raise ValueError(f"{truenas_path} exists and isn't a folder (it's a {existing.get('type')})")
-        logger.info(f"Folder {truenas_path} already exists; its owner, group and mode are left as they are")
+        found = (existing["uid"], existing["gid"], existing["mode"] & 0o7777)
+        if found != (uid, gid, int(mode, 8)) and found[0] == 0 and found[2] == 0o700:
+            # what a failed run leaves: create_folder makes the folder 700 and root's before setperm. Not
+            # taken as made, and not changed: an admin looks at why that run failed
+            raise ValueError(
+                f"{truenas_path} already exists with owner {found[0]}, group {found[1]}, mode {found[2]:o}, as a "
+                "failed run leaves it; it's left as it is"
+            )
+        # made by hand, or under an earlier config: in use, so it counts as made and isn't changed
+        logger.info(f"Folder {truenas_path} already exists (owner {found[0]}, group {found[1]}, mode {found[2]:o})")
         return
     logger.info(f"Creating folder {truenas_path}")
-    tc.create_folder(
-        folder_name,
-        uid=client_config["folder_uid"],
-        gid=client_config["folder_gid"],
-        mode=client_config["folder_mode"],
-    )
+    tc.create_folder(folder_name, uid=uid, gid=gid, mode=mode)
+
+
+def folder_settings(client_config_id: str) -> tuple[int, int, str]:
+    """The client config's folder_uid, folder_gid and folder_mode, checked before anything is made: ids
+    are ints, and the mode a string of three or four octal digits."""
+    client_config = get_client_config(client_config_id)
+    missing = [setting for setting in FOLDER_SETTINGS if setting not in client_config]
+    if missing:
+        raise ValueError(f"TrueNAS client {client_config_id!r} has no {', '.join(missing)} for new folders")
+    uid, gid, mode = (client_config[setting] for setting in FOLDER_SETTINGS)
+    for setting, value in (("folder_uid", uid), ("folder_gid", gid)):
+        # bool is an int subclass, and True isn't an id
+        if type(value) is not int:
+            raise ValueError(f"TrueNAS client {client_config_id!r} has {setting} {value!r}: it must be an int")
+    if not isinstance(mode, str) or len(mode) not in (3, 4) or any(c not in "01234567" for c in mode):
+        raise ValueError(
+            f"TrueNAS client {client_config_id!r} has folder_mode {mode!r}: it must be a string of three or "
+            'four octal digits, e.g. "2770"'
+        )
+    return uid, gid, mode
 
 
 def get_truenas_client(client_config_id):

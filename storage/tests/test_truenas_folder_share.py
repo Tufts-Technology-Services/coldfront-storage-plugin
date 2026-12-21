@@ -81,14 +81,58 @@ def test_later_folders_follow_the_config(truenas, allocation, client_config):
     truenas.create_folder.assert_called_once_with("smithlab", uid=1234, gid=4321, mode="770")
 
 
-def test_an_existing_folder_is_left_as_it_is(truenas, allocation):
-    """A re-run, or a folder made by hand: its owner, group and mode aren't touched."""
-    truenas.get_folder_info.return_value = {"type": "DIRECTORY", "mode": 0o40755, "uid": 16, "gid": 5333}
+def test_an_existing_folder_as_configured_is_left_as_it_is(truenas, allocation):
+    """A re-run after the folder was made."""
+    truenas.get_folder_info.return_value = {"type": "DIRECTORY", "mode": 0o42770, "uid": 0, "gid": 5333}
 
     run_task(allocation)
 
     truenas.get_folder_info.assert_called_once_with("smithlab")
     truenas.create_folder.assert_not_called()
+    assert state_of(allocation) == ProvisionStatus.SUCCESSFUL
+
+
+@pytest.mark.parametrize(
+    "stat",
+    [
+        {"type": "DIRECTORY", "mode": 0o40755, "uid": 16, "gid": 5333},
+        {"type": "DIRECTORY", "mode": 0o42770, "uid": 0, "gid": 5333},
+        {"type": "DIRECTORY", "mode": 0o40775, "uid": 0, "gid": 4321},
+    ],
+    ids=["made by hand", "made by hand with setgid", "made under an earlier config"],
+)
+def test_an_existing_folder_made_otherwise_is_left_as_it_is(truenas, allocation, stat):
+    """Folders made by hand, or under an earlier folder_mode or folder_gid, are in use: they count as made,
+    and a config change applies only to folders made after it."""
+    truenas.get_folder_info.return_value = stat
+
+    run_task(allocation)
+
+    truenas.create_folder.assert_not_called()
+    assert state_of(allocation) == ProvisionStatus.SUCCESSFUL
+
+
+@pytest.mark.parametrize("gid", [0, 5333, 8542])
+def test_a_folder_left_half_made_by_a_failed_run_fails_and_is_left_as_it_is(truenas, allocation, gid):
+    """create_folder makes the folder 700 and root's before setting its owner, group and mode, so that's
+    what a failed run leaves (its group is the parent's). A re-run must not call that done. It isn't
+    changed: an admin looks at why the first run failed."""
+    truenas.get_folder_info.return_value = {"type": "DIRECTORY", "mode": 0o40700, "uid": 0, "gid": gid}
+
+    with pytest.raises(ValueError, match=f"owner 0, group {gid}, mode 700"):
+        run_task(allocation)
+
+    truenas.create_folder.assert_not_called()
+    assert state_of(allocation) == ProvisionStatus.FAILED
+    assert "a failed run" in message_of(allocation)
+
+
+def test_a_folder_configured_as_700_counts_as_made(truenas, allocation, client_config):
+    client_config.update(folder_mode="700", folder_gid=5333)
+    truenas.get_folder_info.return_value = {"type": "DIRECTORY", "mode": 0o40700, "uid": 0, "gid": 5333}
+
+    run_task(allocation)
+
     assert state_of(allocation) == ProvisionStatus.SUCCESSFUL
 
 
@@ -139,3 +183,20 @@ def test_no_quota_is_needed_or_set(truenas, allocation):
     truenas.update_quota.assert_not_called()
     truenas.create_project_share.assert_not_called()
     assert state_of(allocation) == ProvisionStatus.SUCCESSFUL
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [("folder_uid", "0"), ("folder_gid", "5333"), ("folder_gid", 5333.0), ("folder_mode", 2770), ("folder_uid", True)],
+)
+def test_folder_settings_of_the_wrong_type_fail_before_anything_is_made(
+    truenas, allocation, client_config, setting, value
+):
+    """Ids must be ints and the mode a string: a quoted id would be set, then fail the read-back check."""
+    client_config[setting] = value
+
+    with pytest.raises(ValueError, match=setting):
+        run_task(allocation)
+
+    truenas.get_folder_info.assert_not_called()
+    truenas.create_folder.assert_not_called()

@@ -193,7 +193,11 @@ STORAGE_PLUGIN_CLIENTS = {
 of its own: no quota, and no NFS shares, since the dataset's own shares cover the folder. The
 allocation's path must be directly under the client's `parent_dataset`. The folder gets the client's
 `folder_uid`, `folder_gid` and `folder_mode`, not the PI and the allocation's group, and is read back
-to check them. A folder that's already there (a re-run, or one made by hand) is left as it is.
+to check them. A folder that's already there is never changed, and counts as made (a re-run, a folder
+made by hand, or one made under an earlier config), except one that's 700 and root's: that's how a
+failed run leaves it, before its owner, group and mode are set, so share creation fails, saying so,
+for an admin to look at. `folder_uid` and `folder_gid` must be ints, and `folder_mode` a string of
+three octal digits.
 
 9. Optionally, allow new shares with mixed-case names, in `local_settings.py`:
 ```python
