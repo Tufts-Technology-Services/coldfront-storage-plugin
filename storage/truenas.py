@@ -200,7 +200,7 @@ def create_folder_share(
 
 def folder_settings(client_config_id: str) -> tuple[int, int, str]:
     """The client config's folder_uid, folder_gid and folder_mode, checked before anything is made: ids
-    are ints, and the mode a string of three or four octal digits."""
+    are ints, and the mode a string of three octal digits."""
     client_config = get_client_config(client_config_id)
     missing = [setting for setting in FOLDER_SETTINGS if setting not in client_config]
     if missing:
@@ -210,10 +210,11 @@ def folder_settings(client_config_id: str) -> tuple[int, int, str]:
         # bool is an int subclass, and True isn't an id
         if type(value) is not int:
             raise ValueError(f"TrueNAS client {client_config_id!r} has {setting} {value!r}: it must be an int")
-    if not isinstance(mode, str) or len(mode) not in (3, 4) or any(c not in "01234567" for c in mode):
+    # TrueNAS takes only 000 to 777 (no setgid), and would refuse anything else after making the folder
+    if not isinstance(mode, str) or len(mode) != 3 or any(c not in "01234567" for c in mode):
         raise ValueError(
-            f"TrueNAS client {client_config_id!r} has folder_mode {mode!r}: it must be a string of three or "
-            'four octal digits, e.g. "2770"'
+            f"TrueNAS client {client_config_id!r} has folder_mode {mode!r}: it must be a string of three octal "
+            'digits, e.g. "770"'
         )
     return uid, gid, mode
 

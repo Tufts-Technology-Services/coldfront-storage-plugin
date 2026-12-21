@@ -28,7 +28,7 @@ CLIENT = {
     "native_path_attribute_name": "truenas_path",
     "folder_uid": 0,
     "folder_gid": 5333,
-    "folder_mode": "2770",
+    "folder_mode": "770",
 }
 
 
@@ -69,7 +69,7 @@ def test_makes_the_folder_with_the_configured_owner_group_and_mode(truenas, allo
     run_task(allocation)
 
     truenas.get_client.assert_called_with("truenas-cold")
-    truenas.create_folder.assert_called_once_with("smithlab", uid=0, gid=5333, mode="2770")
+    truenas.create_folder.assert_called_once_with("smithlab", uid=0, gid=5333, mode="770")
     assert state_of(allocation) == ProvisionStatus.SUCCESSFUL
 
 
@@ -83,7 +83,7 @@ def test_later_folders_follow_the_config(truenas, allocation, client_config):
 
 def test_an_existing_folder_as_configured_is_left_as_it_is(truenas, allocation):
     """A re-run after the folder was made."""
-    truenas.get_folder_info.return_value = {"type": "DIRECTORY", "mode": 0o42770, "uid": 0, "gid": 5333}
+    truenas.get_folder_info.return_value = {"type": "DIRECTORY", "mode": 0o40770, "uid": 0, "gid": 5333}
 
     run_task(allocation)
 
@@ -149,7 +149,7 @@ def test_something_other_than_a_folder_at_the_path_fails(truenas, allocation):
 def test_the_path_is_trimmed(truenas, allocation):
     run_task(allocation, path=f"  {COLD}/smithlab \n")
 
-    truenas.create_folder.assert_called_once_with("smithlab", uid=0, gid=5333, mode="2770")
+    truenas.create_folder.assert_called_once_with("smithlab", uid=0, gid=5333, mode="770")
 
 
 @pytest.mark.parametrize(
@@ -187,12 +187,20 @@ def test_no_quota_is_needed_or_set(truenas, allocation):
 
 @pytest.mark.parametrize(
     ("setting", "value"),
-    [("folder_uid", "0"), ("folder_gid", "5333"), ("folder_gid", 5333.0), ("folder_mode", 2770), ("folder_uid", True)],
+    [
+        ("folder_uid", "0"),
+        ("folder_gid", "5333"),
+        ("folder_gid", 5333.0),
+        ("folder_mode", 770),
+        ("folder_mode", "2770"),
+        ("folder_uid", True),
+    ],
 )
 def test_folder_settings_of_the_wrong_type_fail_before_anything_is_made(
     truenas, allocation, client_config, setting, value
 ):
-    """Ids must be ints and the mode a string: a quoted id would be set, then fail the read-back check."""
+    """Ids must be ints and the mode a string of three octal digits: a quoted id would be set, then fail the
+    read-back check, and TrueNAS refuses a mode outside 000 to 777 (so no setgid) after the folder is made."""
     client_config[setting] = value
 
     with pytest.raises(ValueError, match=setting):

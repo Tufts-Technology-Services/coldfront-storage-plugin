@@ -184,7 +184,7 @@ STORAGE_PLUGIN_CLIENTS = {
         # applies only to folders made after it. Numeric ids: nothing is looked up in AD.
         "folder_uid": 0,
         "folder_gid": 5000,
-        "folder_mode": "2770",  # three or four octal digits
+        "folder_mode": "770",  # three octal digits: TrueNAS's API takes 000 to 777, so no setgid
     },
 }
 ```
