@@ -268,9 +268,10 @@ usage the batch reports, not a size to make:
   group from its client config. It still needs the allocation's path.
 - The change request page leaves out the quota, with a note saying why, so a change request can't
   ask to change it. Other changeable attributes are still offered.
-- `set_storage_quota` does nothing and records nothing: no quota update state, so no failure for
-  ticketing to file. (A change request already pending when `usage_only` is set can still change the
-  attribute in ColdFront; the next usage batch writes the usage back over it.)
+- `set_storage_quota` changes nothing on storage and records the quota update as `successful`, with
+  the message `usage-only: nothing changed on storage`, so ticketing resolves the request's ticket
+  without filing a failure. Only a change request already pending when `usage_only` is set gets here;
+  it changes the attribute in ColdFront, and the next usage batch writes the usage back over it.
 
 The plugin replaces ColdFront's `AllocationChangeView` for this in its `ready()`, as billing does too.
 Billing's view subclasses the one in place when it loads, so both changes last as long as storage

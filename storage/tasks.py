@@ -130,6 +130,10 @@ def allocation_quota(allocation):
     return number
 
 
+#: the quota update message on a usage-only resource, where a quota change changes nothing on storage
+USAGE_ONLY_MESSAGE = "usage-only: nothing changed on storage"
+
+
 def set_storage_quota(allocation_pk: int, allocation_change_id=None, allocation_attribute_change_id=None):
     """
     Task to update storage quota for an allocation. This is intended to be called when an allocation is created or updated for a resource, in order to ensure that the storage quota for the allocation is updated in the storage system accordingly.
@@ -140,8 +144,10 @@ def set_storage_quota(allocation_pk: int, allocation_change_id=None, allocation_
     allocation = Allocation.objects.get(id=allocation_pk)
     storage_handler = get_storage_handler(allocation)
     if storage_handler and storage_handler.usage_only:
-        # no quota on the storage system to change, and no failure to record (or file a ticket about)
+        # no quota on the storage system to change. Recorded as successful, not left unrecorded: ticketing
+        # holds an approved change request's ticket until an outcome comes, and this isn't a fault to file
         logger.info(f"Allocation {allocation_pk}'s resource is usage-only: its quota isn't changed on storage.")
+        set_quota_update_state(allocation, ProvisionStatus.SUCCESSFUL, USAGE_ONLY_MESSAGE, sender=set_storage_quota)
         return
     # Whether the share exists isn't decided from share_creation_state, which goes stale when a share is
     # made by hand: the backend's set_quota task looks it up and records a failure if it isn't there.

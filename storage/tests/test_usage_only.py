@@ -1,5 +1,5 @@
 """A usage-only storage resource (StorageHandler.usage_only): it has no quota of its own and only reports usage,
-like Tier 3. Share creation doesn't need a quota, and nothing tries to change a quota on the storage system.
+like Tier 3. Share creation doesn't need a quota, and a quota change changes nothing on the storage system.
 """
 
 from unittest.mock import patch
@@ -19,7 +19,8 @@ from storage.constants import (
     ProvisionStatus,
 )
 from storage.models import StorageHandler
-from storage.tests.helpers import message_of, quota_state_of, state_of
+from storage.tasks import USAGE_ONLY_MESSAGE
+from storage.tests.helpers import message_of, quota_message_of, quota_state_of, state_of
 
 PATH = "/mnt/tank/projects/cold/smithlab"
 
@@ -82,8 +83,8 @@ def received():
     """The quota update outcome signals sent during the test."""
     sent = []
 
-    def record(sender, **kwargs):
-        sent.append(kwargs)
+    def record(sender, signal, **kwargs):
+        sent.append({"signal": signal, **kwargs})
 
     for signal in (quota_update_successful, quota_update_failed):
         signal.connect(record)
@@ -162,15 +163,19 @@ def test_only_logged_when_storage_is_log_only(allocation_with, queued):
 # --- changing the quota --------------------------------------------------------------------------
 
 
-def test_a_quota_change_does_nothing_and_records_nothing(allocation_with, queued, received):
-    """No quota update state, so no failure for ticketing to file a ticket about."""
+def test_a_quota_change_changes_nothing_on_storage_and_records_success(allocation_with, queued, received):
+    """A change request approved after usage_only was set (the page no longer offers the quota) still
+    gets an outcome: ticketing holds the request's ticket until one comes. Success, not failure, so no
+    failure ticket is filed for what isn't a fault."""
     allocation = allocation_with(**{QUOTA_ATTRIBUTE_NAME: "5"})
 
     tasks.set_storage_quota(allocation.pk)
 
     queued.assert_not_called()
-    assert quota_state_of(allocation) is None
-    assert received == []
+    assert quota_state_of(allocation) == ProvisionStatus.SUCCESSFUL
+    assert quota_message_of(allocation) == USAGE_ONLY_MESSAGE
+    [outcome] = received
+    assert outcome["signal"] is quota_update_successful
 
 
 def test_a_quota_change_does_nothing_even_with_a_quota_task(allocation_with, handler, queued, received):
@@ -181,5 +186,14 @@ def test_a_quota_change_does_nothing_even_with_a_quota_task(allocation_with, han
     tasks.set_storage_quota(allocation.pk)
 
     queued.assert_not_called()
-    assert quota_state_of(allocation) is None
-    assert received == []
+    assert quota_state_of(allocation) == ProvisionStatus.SUCCESSFUL
+
+
+def test_a_quota_change_when_only_logging_records_the_same(allocation_with, queued):
+    allocation = allocation_with(**{QUOTA_ATTRIBUTE_NAME: "5"})
+
+    with patch("storage.tasks.STORAGE_LOG_ONLY", True):
+        tasks.set_storage_quota(allocation.pk)
+
+    queued.assert_not_called()
+    assert quota_message_of(allocation) == USAGE_ONLY_MESSAGE
