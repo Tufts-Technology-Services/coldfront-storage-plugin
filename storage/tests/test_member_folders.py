@@ -51,6 +51,7 @@ def lab_allocation(storage_resource, make_allocation, project):
 # --- the signal ---------------------------------------------------------------------------------
 
 
+@patch("storage.tasks.STORAGE_LOG_ONLY", False)  # it defaults to on, which queues nothing
 @patch("storage.tasks.async_task")
 def test_activating_a_member_queues_just_their_folder(mock_async, lab_allocation):
     member = activate(lab_allocation, "student01")
@@ -69,6 +70,7 @@ def test_activating_a_member_queues_just_their_folder(mock_async, lab_allocation
     }
 
 
+@patch("storage.tasks.STORAGE_LOG_ONLY", False)
 @patch("storage.tasks.async_task")
 def test_an_allocation_without_directory_creation_queues_nothing(
     mock_async, storage_resource, make_allocation, project

@@ -304,6 +304,12 @@ def quota_bytes_for_new_share(allocation):
 
 def create_directory(allocation_pk: int, structure_type: str):
     """Queue the full folder tree for an allocation: for putting it right, such as after an outage."""
+    if STORAGE_LOG_ONLY:
+        logger.info(
+            f"STORAGE_LOG_ONLY: Would call task '{create_folders.__name__}' for allocation {allocation_pk} "
+            f"with structure type: {structure_type}"
+        )
+        return
     # named like its retries, so the first run is found with them on the task report
     task_id = async_task(
         create_folders, allocation_pk, structure_type, q_options=folder_task_options(allocation_pk, structure_type)
@@ -313,6 +319,12 @@ def create_directory(allocation_pk: int, structure_type: str):
 
 def create_member_directory(allocation_pk: int, structure_type: str, username: str):
     """Queue one member's folder in an allocation's directory, for a member just activated on it."""
+    if STORAGE_LOG_ONLY:
+        logger.info(
+            f"STORAGE_LOG_ONLY: Would call task '{create_member_folder.__name__}' for allocation {allocation_pk} "
+            f"with structure type: {structure_type} and username: {username}"
+        )
+        return
     task_id = async_task(
         create_member_folder,
         allocation_pk,
