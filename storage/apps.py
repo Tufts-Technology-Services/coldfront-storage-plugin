@@ -41,9 +41,11 @@ class StorageConfig(AppConfig):
 
         import coldfront.core.allocation.views as allocation_views
 
-        from storage.views import AllocationAttributeEditView
+        from storage.views import AllocationAttributeEditView, AllocationChangeView
 
         allocation_views.AllocationAttributeEditView = AllocationAttributeEditView
+        # a plugin replacing it later (billing does) subclasses this one, if its ready() runs after (W004)
+        allocation_views.AllocationChangeView = AllocationChangeView
 
     @staticmethod
     def validate_settings():

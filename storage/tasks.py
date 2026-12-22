@@ -130,6 +130,10 @@ def allocation_quota(allocation):
     return number
 
 
+#: the quota update message on a usage-only resource, where a quota change changes nothing on storage
+USAGE_ONLY_MESSAGE = "usage-only: nothing changed on storage"
+
+
 def set_storage_quota(allocation_pk: int, allocation_change_id=None, allocation_attribute_change_id=None):
     """
     Task to update storage quota for an allocation. This is intended to be called when an allocation is created or updated for a resource, in order to ensure that the storage quota for the allocation is updated in the storage system accordingly.
@@ -138,10 +142,16 @@ def set_storage_quota(allocation_pk: int, allocation_change_id=None, allocation_
         logger.info("STORAGE_LOG_ONLY is set to True. Skipping actual update of storage quota and just logging info.")
 
     allocation = Allocation.objects.get(id=allocation_pk)
+    storage_handler = get_storage_handler(allocation)
+    if storage_handler and storage_handler.usage_only:
+        # no quota on the storage system to change. Recorded as successful, not left unrecorded: ticketing
+        # holds an approved change request's ticket until an outcome comes, and this isn't a fault to file
+        logger.info(f"Allocation {allocation_pk}'s resource is usage-only: its quota isn't changed on storage.")
+        set_quota_update_state(allocation, ProvisionStatus.SUCCESSFUL, USAGE_ONLY_MESSAGE, sender=set_storage_quota)
+        return
     # Whether the share exists isn't decided from share_creation_state, which goes stale when a share is
     # made by hand: the backend's set_quota task looks it up and records a failure if it isn't there.
     set_quota_update_state(allocation, ProvisionStatus.STARTED, sender=set_storage_quota)
-    storage_handler = get_storage_handler(allocation)
     if storage_handler and storage_handler.set_quota_task and storage_handler.quota_client_id:
         client_config = get_client_config(storage_handler.quota_client_id)
         try:
@@ -210,25 +220,17 @@ def create_share(allocation_pk: int):
         native_path = (
             allocation.get_attribute(client_config["native_path_attribute_name"], expand=False, typed=False) or ""
         ).strip()
-        try:
-            quota = allocation_quota(allocation)
-        except ValueError as error:
-            # recorded, not raised: this runs inside the admin's activate request; the exception goes with
-            # the signal
-            logger.error(f"Allocation {allocation_pk} has an invalid {QUOTA_ATTRIBUTE_NAME}: {error}")
-            set_share_creation_state(
-                allocation, ProvisionStatus.FAILED, "invalid quota", sender=create_share, exception=error
-            )
-            return
-        if quota is None:
-            # recorded, not raised: this runs inside the admin's activate request (activate_storage_allocation)
-            logger.warning(f"Allocation {allocation_pk} has no {QUOTA_ATTRIBUTE_NAME}. Cannot create share.")
-            set_share_creation_state(allocation, ProvisionStatus.FAILED, "no quota", sender=create_share)
-            return
-        quota_bytes = units_to_bytes(quota, units=STORAGE_PLUGIN_STORAGE_UNITS)
+        if storage_handler.usage_only:
+            # no quota to make: the quota attribute holds the usage the batch reports
+            quota_bytes = None
+        else:
+            quota_bytes = quota_bytes_for_new_share(allocation)
+            if quota_bytes is None:
+                return
         owner = allocation.project.pi.username
         group = get_allocation_group(allocation)
-        if group and owner and native_path and quota_bytes:
+        # a usage-only share's owner and group come from its client config, not the allocation's
+        if owner and native_path and (storage_handler.usage_only or (group and quota_bytes)):
             share_name = PurePosixPath(native_path).name
             if lowercase_share_names_required() and share_name != share_name.lower():
                 # recorded, not raised: this runs inside the admin's activate request. Checked before
@@ -279,6 +281,25 @@ def create_share(allocation_pk: int):
         logger.warning(
             f"No share creation task or client configured for the storage resource of allocation {allocation_pk}. Cannot create share."
         )
+
+
+def quota_bytes_for_new_share(allocation):
+    """The quota to create allocation's share with, in bytes. None, with share creation recorded as failed,
+    if it has none or it isn't a number. Recorded, not raised: this runs inside the admin's activate
+    request (activate_storage_allocation); the exception goes with the signal."""
+    try:
+        quota = allocation_quota(allocation)
+    except ValueError as error:
+        logger.error(f"Allocation {allocation.pk} has an invalid {QUOTA_ATTRIBUTE_NAME}: {error}")
+        set_share_creation_state(
+            allocation, ProvisionStatus.FAILED, "invalid quota", sender=create_share, exception=error
+        )
+        return None
+    if quota is None:
+        logger.warning(f"Allocation {allocation.pk} has no {QUOTA_ATTRIBUTE_NAME}. Cannot create share.")
+        set_share_creation_state(allocation, ProvisionStatus.FAILED, "no quota", sender=create_share)
+        return None
+    return units_to_bytes(quota, units=STORAGE_PLUGIN_STORAGE_UNITS)
 
 
 def create_directory(allocation_pk: int, structure_type: str):

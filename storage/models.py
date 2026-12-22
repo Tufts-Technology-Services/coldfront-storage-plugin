@@ -12,6 +12,13 @@ class StorageHandler(models.Model):
     create_client_id = models.CharField(max_length=255, blank=True, null=True)
     get_usage_batch_task = models.CharField(max_length=255, blank=True, null=True)
     usage_client_id = models.CharField(max_length=255, blank=True, null=True)
+    usage_only = models.BooleanField(
+        default=False,
+        help_text=(
+            "The resource has no quota of its own and only reports usage: share creation needs no quota, "
+            "and its quota can't be changed by a change request."
+        ),
+    )
 
     class Meta:
         # for service accounts reading people's home and scratch through the REST API (storage.api_extension);

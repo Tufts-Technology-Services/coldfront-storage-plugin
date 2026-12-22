@@ -272,6 +272,7 @@ def dispatchable(storage_resource, make_allocation, state_attribute_types, proje
         create_client_id="share-client",
         set_quota_task="storage.vast.set_quota",
         quota_client_id="quota-client",
+        usage_only=False,
     )
     with (
         patch("storage.tasks.get_storage_handler", return_value=handler),

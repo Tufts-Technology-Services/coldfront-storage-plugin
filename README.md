@@ -121,6 +121,7 @@ first time it writes one.
 6. Create a Resource of type 'Storage' that corresponds to your storage system. Your resource should be a unique combination of storage system parameters.
 
 7. Create a StorageHandler that corresponds to the Resource you just created and configure it with the appropriate client IDs for usage, quota, and creation. 
+Tick `usage_only` for a resource with no quota of its own (see "Usage-only resources").
 The client IDs should correspond to the keys in the `STORAGE_PLUGIN_CLIENTS` setting that you will add in the next step.
 
 
@@ -175,8 +176,28 @@ STORAGE_PLUGIN_CLIENTS = {
         # restore from .zfs/snapshot (expose_snapshots, a TrueNAS Enterprise feature). Default none.
         "expose_snapshots_on": ["gateway", "globus"],
     },
+    "truenas_cold": {  # for folders in a dataset (StorageHandler create task storage.truenas.create_folder_share)
+        "type": "truenas",
+        # host, api_key, native_path_attribute_name and verify_certs as above
+        "parent_dataset": "pool/projects/cold",  # each allocation's folder is made directly in it
+        # every new folder's owner, group and mode; folders that exist are never changed, so a change here
+        # applies only to folders made after it. Numeric ids: nothing is looked up in AD.
+        "folder_uid": 0,
+        "folder_gid": 5000,
+        "folder_mode": "770",  # three octal digits: TrueNAS's API takes 000 to 777, so no setgid
+    },
 }
 ```
+
+`storage.truenas.create_folder_share` is for storage that's a plain folder in a dataset, not a dataset
+of its own: no quota, and no NFS shares, since the dataset's own shares cover the folder. The
+allocation's path must be directly under the client's `parent_dataset`. The folder gets the client's
+`folder_uid`, `folder_gid` and `folder_mode`, not the PI and the allocation's group, and is read back
+to check them. A folder that's already there is never changed, and counts as made (a re-run, a folder
+made by hand, or one made under an earlier config), except one that's 700 and root's: that's how a
+failed run leaves it, before its owner, group and mode are set, so share creation fails, saying so,
+for an admin to look at. `folder_uid` and `folder_gid` must be ints, and `folder_mode` a string of
+three octal digits.
 
 9. Optionally, allow new shares with mixed-case names, in `local_settings.py`:
 ```python
@@ -235,6 +256,28 @@ one, is named `QUOTA_ATTRIBUTE_NAME`.
 The card's wording is in `storage/allocation_request/quota_intro.html`: override that template to
 change it. The request page's template must render `{{ form.request_sections }}` (ColdFront's own
 does); coldfront-utils' warning `W002` says when it doesn't.
+
+## Usage-only resources
+
+A resource whose storage has no quota of its own, and only reports usage (a folder in a shared
+dataset, say), has `usage_only` set on its StorageHandler. Its allocations' quota attribute holds the
+usage the batch reports, not a size to make:
+
+- Share creation doesn't need a quota, or the allocation's group: it passes the share task `None` for
+  the quota, and the task (e.g. `storage.truenas.create_folder_share`) takes the folder's owner and
+  group from its client config. It still needs the allocation's path.
+- The change request page leaves out the quota, with a note saying why, so a change request can't
+  ask to change it. Other changeable attributes are still offered.
+- `set_storage_quota` changes nothing on storage and records the quota update as `successful`, with
+  the message `usage-only: nothing changed on storage`, so ticketing resolves the request's ticket
+  without filing a failure. Only a change request already pending when `usage_only` is set gets here;
+  it changes the attribute in ColdFront, and the next usage batch writes the usage back over it.
+
+The plugin replaces ColdFront's `AllocationChangeView` for this in its `ready()`, as billing does too.
+Billing's view subclasses the one in place when it loads, so both changes last as long as storage
+comes before billing in `INSTALLED_APPS`; `storage.W004` warns when the page in use isn't storage's.
+
+Set `quota_on_request` to `No` on the resource too, so its request form doesn't ask for a quota.
 
 ## Home and scratch in the REST API
 

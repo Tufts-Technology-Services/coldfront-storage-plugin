@@ -117,3 +117,28 @@ def check_client_types(app_configs, **kwargs):
         for entry in getattr(settings, "STORAGE_PLUGIN_CLIENTS", None) or []
         if entry.get("type") not in STORAGE_CLIENT_TYPES
     ]
+
+
+@checks.register()
+def check_change_request_view(app_configs, **kwargs):
+    """W004: the change request page in use isn't storage's or a subclass of it, so usage-only resources
+    offer their quota for change. Another plugin replacing the page (billing does) must subclass the view
+    in place when it does, after storage's ready() has run."""
+    import coldfront.core.allocation.views as allocation_views
+
+    from .views import AllocationChangeView
+
+    in_use = allocation_views.AllocationChangeView
+    if issubclass(in_use, AllocationChangeView):
+        return []
+    return [
+        checks.Warning(
+            f"The change request page in use, {in_use.__module__}.{in_use.__qualname__}, isn't storage's, so "
+            "allocations on usage-only resources are offered their quota to change.",
+            hint=(
+                "List storage before the plugin that replaces AllocationChangeView in INSTALLED_APPS, so that "
+                "plugin subclasses storage's view."
+            ),
+            id="storage.W004",
+        )
+    ]

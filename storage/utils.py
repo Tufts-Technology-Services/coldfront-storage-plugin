@@ -46,6 +46,7 @@ from .constants import (
     USAGE_REPORT_DATE_ATTRIBUTE_NAME,
     ProvisionStatus,
 )
+from .models import StorageHandler
 
 logger = logging.getLogger(__name__)
 
@@ -222,6 +223,12 @@ records_share_creation_state = _records_task_state(set_share_creation_state)
 
 #: Decorate a quota update task; it records into the quota update state and message attributes.
 records_quota_update_state = _records_task_state(set_quota_update_state)
+
+
+def on_usage_only_resource(allocation) -> bool:
+    """Whether the allocation is on a resource whose StorageHandler is usage_only. Quiet for allocations
+    on no storage resource, unlike tasks.get_storage_handler: pages ask this of every allocation."""
+    return StorageHandler.objects.filter(resource__in=allocation.resources.all(), usage_only=True).exists()
 
 
 def get_client_config(client_key):

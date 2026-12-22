@@ -1,4 +1,5 @@
 import logging
+from pathlib import PurePosixPath
 
 from coldfront_utils import validate_posix_path
 from coldfront_utils.tasks import reschedulable
@@ -153,6 +154,69 @@ def create_share_wait_for_group(
     # the action, not the create_share task: nesting the tasks would nest their state handling
     provision_share(native_path, quota_bytes, owner, group, client_config_id)
     write_back_quota(native_path, client_config_id, allocation_pk)
+
+
+#: the client config settings create_folder_share gives a new folder
+FOLDER_SETTINGS = ("folder_uid", "folder_gid", "folder_mode")
+
+
+@records_share_creation_state
+def create_folder_share(
+    native_path: str, quota_bytes: int | None, owner: str, group: str, client_config_id: str, allocation_pk: int
+) -> None:
+    """Task entry point: storage that's a plain folder directly under the client's parent dataset (Tier 3,
+    in cold), not a dataset: no quota and no shares. The folder gets the client config's folder_uid,
+    folder_gid and folder_mode; quota_bytes, owner and group are taken as create_share passes them, and
+    not used. An existing folder is never changed: it counts as made, unless it's 700 and root's as a
+    failed run leaves it. The decorator records the outcome on the allocation."""
+    uid, gid, mode = folder_settings(client_config_id)
+
+    truenas_path = PurePosixPath(native_path.strip())
+    validate_posix_path(str(truenas_path))
+    tc = get_truenas_client(client_config_id)
+    parent = PurePosixPath(f"/mnt/{tc.parent_dataset}")
+    if truenas_path.parent != parent:
+        raise ValueError(f"{truenas_path} isn't a folder directly under {parent}")
+
+    folder_name = truenas_path.name
+    existing = tc.get_folder_info(folder_name)
+    if existing:
+        if existing.get("type") != "DIRECTORY":
+            raise ValueError(f"{truenas_path} exists and isn't a folder (it's a {existing.get('type')})")
+        found = (existing["uid"], existing["gid"], existing["mode"] & 0o7777)
+        if found != (uid, gid, int(mode, 8)) and found[0] == 0 and found[2] == 0o700:
+            # what a failed run leaves: create_folder makes the folder 700 and root's before setperm. Not
+            # taken as made, and not changed: an admin looks at why that run failed
+            raise ValueError(
+                f"{truenas_path} already exists with owner {found[0]}, group {found[1]}, mode {found[2]:o}, as a "
+                "failed run leaves it; it's left as it is"
+            )
+        # made by hand, or under an earlier config: in use, so it counts as made and isn't changed
+        logger.info(f"Folder {truenas_path} already exists (owner {found[0]}, group {found[1]}, mode {found[2]:o})")
+        return
+    logger.info(f"Creating folder {truenas_path}")
+    tc.create_folder(folder_name, uid=uid, gid=gid, mode=mode)
+
+
+def folder_settings(client_config_id: str) -> tuple[int, int, str]:
+    """The client config's folder_uid, folder_gid and folder_mode, checked before anything is made: ids
+    are ints, and the mode a string of three octal digits."""
+    client_config = get_client_config(client_config_id)
+    missing = [setting for setting in FOLDER_SETTINGS if setting not in client_config]
+    if missing:
+        raise ValueError(f"TrueNAS client {client_config_id!r} has no {', '.join(missing)} for new folders")
+    uid, gid, mode = (client_config[setting] for setting in FOLDER_SETTINGS)
+    for setting, value in (("folder_uid", uid), ("folder_gid", gid)):
+        # bool is an int subclass, and True isn't an id
+        if type(value) is not int:
+            raise ValueError(f"TrueNAS client {client_config_id!r} has {setting} {value!r}: it must be an int")
+    # TrueNAS takes only 000 to 777 (no setgid), and would refuse anything else after making the folder
+    if not isinstance(mode, str) or len(mode) != 3 or any(c not in "01234567" for c in mode):
+        raise ValueError(
+            f"TrueNAS client {client_config_id!r} has folder_mode {mode!r}: it must be a string of three octal "
+            'digits, e.g. "770"'
+        )
+    return uid, gid, mode
 
 
 def get_truenas_client(client_config_id):
