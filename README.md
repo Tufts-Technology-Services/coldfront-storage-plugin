@@ -543,6 +543,9 @@ Three tasks make an allocation's folders, for allocations with a `directory_crea
 `create_member_folder` and `create_folders` check the allocation is still Active each time they run,
 as well as when they're queued: a retry, or a re-run by hand, after it has expired is skipped.
 
+With `STORAGE_LOG_ONLY`, activating a member and calling `create_directory` log the task they would have
+queued, and queue nothing.
+
 All of them can run again safely. A folder that's already there keeps its contents, and its
 owner, group and mode are set again.
 

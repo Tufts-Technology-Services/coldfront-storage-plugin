@@ -58,6 +58,7 @@ def test_the_name_fits_in_what_django_q_stores(storage_resource, make_allocation
     assert len(folder_task_name(allocation.pk, "hpc_course")) == Task._meta.get_field("name").max_length
 
 
+@patch("storage.tasks.STORAGE_LOG_ONLY", False)  # it defaults to on, which queues nothing
 @patch("storage.tasks.async_task")
 def test_the_first_run_is_named(mock_async, lab_allocation):
     tasks.create_directory(lab_allocation.pk, "hpc_project")
