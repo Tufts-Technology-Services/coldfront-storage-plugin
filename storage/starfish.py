@@ -12,7 +12,7 @@ from storage.utils import BatchTally, get_client_config, require_path_attribute_
 logger = logging.getLogger(__name__)
 
 
-def get_storage_usage_batch(resource_id=None, client_config_id=None):
+def get_storage_usage_batch(resource_id=None, client_config_id=None):  # noqa: C901 - to split: move the per-volume update out
     """
     Task to get storage usage for all storage resources in Coldfront with valid
     Starfish volume paths associated with their allocations
